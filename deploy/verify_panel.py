@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""
+GmWaf 面板集成验证脚本（在服务器上用面板自带 Python 运行）：
+  cd /www/server/panel && /www/server/panel/pyenv/bin/python3 /www/server/gmwaf/deploy/verify_panel.py
+
+利用 Flask test_client 构造一个已登录的测试会话，验证：
+  1. 插件静态资源路由 /gmwaf/static/... 可访问
+  2. 软件商店插件列表包含 gmwaf
+  3. /plugin?action=a&name=gmwaf&s=api 的 CSRF 校验与代理转发
+  4. 通过代理读写 gmwafd 接口（status / global / sites / rules / attack_logs / simulate presets）
+  5. getConfigHtml 返回页面壳
+不改动任何配置（写操作仅把原值原样写回）。
+"""
+import sys
+import os
+import json
+import time
+
+os.chdir('/www/server/panel')
+sys.path.insert(0, '/www/server/panel')
+sys.path.insert(0, '/www/server/panel/class')
+
+TOKEN = 'sw-verify-%d' % int(time.time())
+ok_n = 0
+fail_n = 0
+
+
+def check(name, cond, detail=''):
+    global ok_n, fail_n
+    if cond:
+        ok_n += 1
+        print('  ok   %s %s' % (name, detail))
+    else:
+        fail_n += 1
+        print('  FAIL %s %s' % (name, detail))
+
+
+def main():
+    import BTPanel
+    app = BTPanel.app
+    app.config['TESTING'] = True
+    c = app.test_client()
+    with c.session_transaction() as s:
+        s['login'] = True
+        s['username'] = 'verify'
+        s['uid'] = 1
+        s['request_token_head'] = TOKEN
+    H = {'x-http-token': TOKEN}
+
+    print('== 1. 静态资源')
+    r = c.get('/gmwaf/static/index.html')
+    check('index.html', r.status_code == 200 and b'gmwaf/static/assets/' in r.data, '-> %s %s' % (r.status_code, r.headers.get('Content-Type', '')))
+    m = __import__('re').search(r'src="(/gmwaf/static/assets/[^"]+\.js)"', r.data.decode('utf-8', 'ignore'))
+    if m:
+        r = c.get(m.group(1))
+        check('入口 JS', r.status_code == 200 and len(r.data) > 10000, '-> %s %d bytes' % (r.status_code, len(r.data)))
+        check('入口 JS 使用表单编码', b'x-www-form-urlencoded' in r.data)
+    else:
+        check('入口 JS', False, 'index.html 中未找到资源引用')
+    r = c.get('/gmwaf/static/../gmwaf_main.py')
+    check('目录穿越被拒绝', r.status_code == 404, '-> %s' % r.status_code)
+
+    print('== 2. 软件商店列表')
+    found = False
+    for action, data in (('getPluginList', {'type': '10', 'query': ''}), ('get_soft_list', {'type': '10', 'query': ''}), ('get_cloud_list', {'type': '10', 'query': ''})):
+        try:
+            r = c.post('/plugin?action=' + action, headers=H, data=data)
+            body = r.data.decode('utf-8', 'ignore')
+            if r.status_code == 200 and 'gmwaf' in body:
+                found = True
+                try:
+                    j = json.loads(body)
+                    # 尝试找出该插件条目
+                    items = j if isinstance(j, list) else (j.get('data') or j.get('list') or [])
+                    for it in items:
+                        if isinstance(it, dict) and it.get('name') == 'gmwaf':
+                            print('       title=%s version=%s type=%s' % (it.get('title'), it.get('versions'), it.get('type')))
+                except Exception:
+                    pass
+                check('插件列表包含 gmwaf', True, 'action=%s -> %s' % (action, r.status_code))
+                break
+        except Exception as ex:
+            print('       %s 异常: %s' % (action, ex))
+    check('插件列表包含 gmwaf', found)
+
+    print('== 3. 代理接口')
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', data={'ep': 'status', 'method': 'GET'})
+    body = r.data.decode('utf-8', 'ignore')
+    # 无 CSRF 头：面板返回权限认证失败 / INIT_CSRF_ERR（HTTP 200 + status=false）
+    check('无 CSRF 头被拒绝', ('INIT_CSRF_ERR' in body or '"status": false' in body or '"ok": false' in body) and '"ok": true' not in body, '-> %s %s' % (r.status_code, body[:60]))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'status', 'method': 'GET'})
+    j = json.loads(r.data)
+    check('status 经代理返回', j.get('ok') is True and j['data']['engine'].get('online') is True, '-> engine online=%s workers=%s' % (j.get('data', {}).get('engine', {}).get('online'), j.get('data', {}).get('engine', {}).get('workers')))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': '../etc/passwd', 'method': 'GET'})
+    check('非法接口名被拒绝', json.loads(r.data).get('ok') is False)
+    # 不传 data 时面板会补默认值 []，应视为空
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'attack_logs', 'method': 'GET', 'page': '1', 'size': '5'})
+    j = json.loads(r.data)
+    check('GET 缺省 data', j.get('ok') is True and isinstance(j.get('data'), dict), '-> %s' % (str(j)[:80]))
+
+    print('== 4. 读写接口（原值写回）')
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'global', 'method': 'GET'})
+    g = json.loads(r.data)['data']
+    check('GET global', isinstance(g, dict) and 'defense_level' in g)
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'global', 'method': 'PUT', 'data': json.dumps(g)})
+    j = json.loads(r.data)
+    check('PUT global（原值写回）', j.get('ok') is True and j['data'] == g)
+    for ep in ('sites', 'rules', 'ip_lists/whitelist', 'ip_lists/blacklist', 'url_whitelist', 'custom_rules', 'simulate/presets', 'summary', 'bans', 'ban_logs', 'op_logs', 'settings', 'geo/status', 'geo/countries', 'attack_sources', 'region_groups', 'vhosts', 'report/status', 'report/sites', 'geo/attack_map'):
+        r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': ep, 'method': 'GET'})
+        try:
+            j = json.loads(r.data)
+        except Exception:
+            j = {'ok': False, 'msg': r.data[:80].decode('utf-8', 'ignore')}
+        check('GET ' + ep, j.get('ok') is True, '' if j.get('ok') else '-> %s' % j.get('msg'))
+    # 中文 + HTML 内容经表单字段透传不被篡改
+    probe = {'name': '探针 <b>&amp;</b> "引号" 100%', 'v': 1}
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'import', 'method': 'POST', 'data': json.dumps({'data_base64': 'bm90LXppcA=='})})
+    j = json.loads(r.data)
+    check('无效导入包被拒绝', j.get('ok') is False, '-> %s' % j.get('msg'))
+
+    print('== 4a. 授权 / Pro 接口（经面板代理）')
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'license/refresh', 'method': 'POST'})
+    j = json.loads(r.data)
+    lic = j.get('data') or {}
+    check('POST license/refresh', j.get('ok') is True and 'machine_code' in lic and isinstance(lic.get('features'), dict), '-> edition=%s pro=%s' % (lic.get('edition'), lic.get('pro')))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'license/apply', 'method': 'POST', 'data': json.dumps({'code': 'not-a-license'})})
+    j = json.loads(r.data)
+    check('无效授权码被拒绝', j.get('ok') is False and '授权码' in (j.get('msg') or ''), '-> %s' % j.get('msg'))
+    if lic.get('pro') is False:
+        r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'notify/test', 'method': 'POST'})
+        j = json.loads(r.data)
+        check('免费版测试通知被拒绝', j.get('ok') is False and 'Pro' in (j.get('msg') or ''), '-> %s' % j.get('msg'))
+        r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'report/export', 'method': 'GET', 'data': json.dumps({'days': 1})})
+        j = json.loads(r.data)
+        check('免费版报表导出被拒绝', j.get('ok') is False and 'Pro' in (j.get('msg') or ''), '-> %s' % j.get('msg'))
+
+    print('== 4b. 归属地与报表')
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/status', 'method': 'GET'})
+    j = json.loads(r.data)
+    check('IP 归属地库就绪', j.get('ok') is True and j['data'].get('ready') is True, '-> v%s %s 段' % (j.get('data', {}).get('version'), j.get('data', {}).get('segments')))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'report/sites', 'method': 'GET'})
+    j = json.loads(r.data)
+    rsites = j.get('data') or []
+    check('报表站点列表', j.get('ok') is True and len(rsites) >= 1, '-> %d 个站点有访问日志' % len(rsites))
+    check('报表站点带绑定域名', bool(rsites) and isinstance(rsites[0].get('hosts'), list), '-> %s' % (rsites[0].get('hosts') if rsites else None))
+    if rsites:
+        r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'report/overview', 'method': 'GET', 'data': json.dumps({'site': rsites[0]['site']})})
+        j = json.loads(r.data)
+        check('报表总览', j.get('ok') is True and isinstance(j['data'].get('series'), list), '-> pv=%s uv=%s series=%d' % (j.get('data', {}).get('pv'), j.get('data', {}).get('uv'), len((j.get('data') or {}).get('series') or [])))
+        r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'report/overview', 'method': 'GET', 'data': json.dumps({'site': '*'})})
+        j = json.loads(r.data)
+        check('报表总览（全部站点）', j.get('ok') is True and j['data'].get('site') == '*' and isinstance(j['data'].get('series'), list), '-> pv=%s' % (j.get('data') or {}).get('pv'))
+
+    print('== 4c. 国家表 / 攻击来源 / 地区分组')
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/countries', 'method': 'GET'})
+    j = json.loads(r.data)
+    cs = (j.get('data') or {}).get('countries') or []
+    check('国家表', j.get('ok') is True and len(cs) >= 240 and any(x['zh'] == '美国' for x in cs), '-> %d 个国家/地区' % len(cs))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'attack_sources', 'method': 'GET', 'data': json.dumps({'range': '7d'})})
+    j = json.loads(r.data)
+    d = j.get('data') or {}
+    check('攻击来源', j.get('ok') is True and isinstance(d.get('rows'), list) and isinstance(d.get('countries'), list), '-> attacks=%s ips=%s countries=%d' % (d.get('attacks'), d.get('ips'), len(d.get('countries') or [])))
+    if d.get('rows'):
+        row = d['rows'][0]
+        check('攻击来源行含归属地与域名', isinstance(row.get('info'), dict) and isinstance(row.get('hosts'), list), '-> %s %s' % (row.get('ip'), (row.get('info') or {}).get('display')))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'region_groups', 'method': 'GET'})
+    j = json.loads(r.data)
+    check('地区分组', j.get('ok') is True and isinstance(j['data'].get('groups'), list), '-> %d 个分组' % len((j.get('data') or {}).get('groups') or []))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'attack_logs', 'method': 'GET', 'data': json.dumps({'host': 'example.invalid', 'size': '1'})})
+    j = json.loads(r.data)
+    check('攻击日志按域名筛选', j.get('ok') is True and (j['data'].get('total') == 0), '-> %s' % (j.get('msg') or j['data'].get('total')))
+
+    print('== 5. 页面壳')
+    r = c.get('/plugin?action=getConfigHtml&name=gmwaf', headers=H)
+    check('getConfigHtml', r.status_code == 200 and b'gmwaf-frame' in r.data, '-> %s %d bytes' % (r.status_code, len(r.data)))
+
+    print('\n结果: %d 通过, %d 失败' % (ok_n, fail_n))
+    return 1 if fail_n else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

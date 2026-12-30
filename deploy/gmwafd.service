@@ -1,0 +1,18 @@
+[Unit]
+Description=GmWaf daemon (gmwafd)
+After=network.target
+Documentation=https://github.com/henagyangedu/gmwaf
+
+[Service]
+Type=simple
+ExecStart=/www/server/gmwaf/bin/gmwafd -c /www/server/gmwaf/conf/daemon.json
+WorkingDirectory=/www/server/gmwaf
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+Environment=TZ=Asia/Shanghai
+
+[Install]
+WantedBy=multi-user.target

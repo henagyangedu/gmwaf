@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "enabled": true,
+  "mode": "observe",
+  "defense_level": 2,
+  "unknown_host": "protect",
+  "block": { "status": 403, "type": "html", "redirect_url": "" },
+  "bypass_hosts": ["127.0.0.1", "localhost", "phpmyadmin"],
+  "trusted_proxies": [],
+  "inspect": {
+    "args": true,
+    "cookies": true,
+    "body": true,
+    "max_body_size": 262144
+  },
+  "methods": { "enabled": false, "allowed": ["GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE", "PATCH"] },
+  "auto_ban": { "enabled": true, "threshold": 10, "window": 60, "ban_time": 600 },
+  "spider_bypass": { "enabled": true },
+  "cc": { "enabled": true, "cycle": 10, "threshold": 120, "block_time": 300, "mode": "block", "count_static": false, "pass_ttl": 1800 },
+  "param_whitelist": []
+}

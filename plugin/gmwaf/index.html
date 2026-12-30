@@ -1,0 +1,46 @@
+<style>
+.gmwaf-bar{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;background:#fff;border-bottom:1px solid #ebeef5;font-size:13px;color:#606266;white-space:nowrap;overflow:hidden}
+.gmwaf-bar b{color:#303133}
+.gmwaf-bar .sub{color:#909399;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.gmwaf-shell{display:block;width:100%;height:calc(100vh - 150px);min-height:520px;border:0;background:#f3f5f8}
+</style>
+<div class="gmwaf-bar">
+  <b>感梦nginx防火墙</b>
+  <span class="sub">GmWaf · 自研 Nginx-Lua WAF · 配置修改 1 秒内热加载 · 如窗口过小可点右上角"新窗口打开"</span>
+</div>
+<!--
+  控制台 SPA 由面板官方静态路由 /gmwaf/static/ 提供。放在 iframe 中与面板自身 JS/CSS 隔离；
+  iframe 与面板同源，SPA 自行从父窗口读取 CSRF token（x-http-token）。
+-->
+<iframe id="gmwaf-frame" class="gmwaf-shell" src="/gmwaf/static/index.html" frameborder="0" allow="clipboard-write"></iframe>
+<script type="text/javascript">
+(function () {
+  // 面板默认以 700px 宽的弹窗打开插件页；这里把弹窗放大到接近全屏，便于操作控制台。
+  // 若面板不执行本脚本（弹窗保持 700px），控制台自身也会以窄屏模式自适应。
+  var frame = document.getElementById('gmwaf-frame');
+  if (!frame) return;
+  var BAR = 36;
+  function fit() {
+    var vw = window.innerWidth || document.documentElement.clientWidth || 1200;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    var w = Math.max(700, Math.min(1280, vw - 60));
+    var h = Math.max(520, vh - 90);
+    var dlg = frame.closest ? frame.closest('.layui-layer') : null;
+    if (!dlg) return;
+    frame.style.height = (h - BAR) + 'px';
+    dlg.style.width = w + 'px';
+    dlg.style.left = Math.max(0, Math.round((vw - w) / 2)) + 'px';
+    dlg.style.top = '40px';
+    var content = dlg.querySelector('.layui-layer-content');
+    if (content) {
+      content.style.height = h + 'px';
+      content.style.overflow = 'hidden';
+      content.style.backgroundColor = '#fff';
+    }
+  }
+  // layer 的 success 回调会在打开后重新定位，稍后再覆盖一次
+  setTimeout(fit, 150);
+  setTimeout(fit, 600);
+  window.addEventListener('resize', fit);
+})();
+</script>

@@ -1,0 +1,14 @@
+{
+  "category": "scanner",
+  "title": "扫描器/恶意客户端",
+  "description": "根据 User-Agent 识别渗透测试工具、漏洞扫描器与自动化脚本。等级 2 会拦截 python-requests 等脚本客户端，等级 3 拦截 curl/okhttp/java 等程序化客户端；API/应用类站点可关闭本分类或降低等级。",
+  "prefilter": "sqlmap|nikto|nmap|masscan|zgrab|nuclei|dirbuster|gobuster|wfuzz|ffuf|hydra|metasploit|acunetix|nessus|openvas|burp|w3af|arachni|havij|wpscan|joomscan|dirsearch|whatweb|fimap|commix|xsstrike|striker|arjun|kiterunner|hakrawler|katana|dalfox|wafw00f|droopescan|uniscan|skipfish|paros|appscan|qualys|netsparker|insightvm|\\bzap\\b|zmeu|morfeus|blackwidow|python|scrapy|mechanize|libwww|perl|ruby|okhttp|go-http|java|httpclient|axios|node-fetch|httpie|postman|aiohttp|guzzle|curl|wget|mozilla/|scanner|exploit|inject|pentest|monkey|hping|sn1per|reconng|sublist3r|amass",
+  "scopes": ["ua"],
+  "rules": [
+    { "id": "scanner-001", "pattern": "\\b(sqlmap|nikto|nmap|masscan|zgrab|nuclei|dirbuster|gobuster|wfuzz|ffuf|hydra|metasploit|acunetix|nessus|openvas|burpsuite|burp\\s+collaborator|w3af|arachni|havij|wpscan|joomscan|dirsearch|whatweb|fimap|commix|xsstrike|striker|arjun|kiterunner|hakrawler|katana|dalfox|wafw00f|droopescan|uniscan|skipfish|paros|appscan|qualys|netsparker|insightvm|zmeu|morfeus|blackwidow|takeover|n-stealth|jaascois|sysscan|pangolin|webinspect|hping|sn1per|reconng|sublist3r|amass|wafseeker)\\b", "level": 1, "desc": "渗透测试/漏洞扫描工具" },
+    { "id": "scanner-002", "pattern": "(vulnerability|security|web)?\\s*scanner|scanning\\s+with|vulnerability\\s+assessment|automated\\s+(scan|scanning)|pentest|exploit|injection\\s+(tool|test)", "level": 2, "desc": "扫描器特征词" },
+    { "id": "scanner-003", "pattern": "python-(requests|urllib|httpx|aiohttp)|scrapy|mechanize|libwww-perl|perl/|ruby|httpie|postmanruntime|guzzle|php-curl", "level": 2, "desc": "脚本类 HTTP 客户端 (python/ruby/perl)" },
+    { "id": "scanner-004", "pattern": "^Mozilla/5\\.0\\s*$|^Mozilla/[45]\\.0\\s*$|^Mozilla/4\\.0\\s*\\(compatible;\\s*MSIE\\s*[6-8]\\.0;\\s*Windows\\s*(NT|XP)\\s*[0-9.]*;?\\s*\\)$", "level": 3, "desc": "空壳/伪造的浏览器 UA（严格模式）" },
+    { "id": "scanner-005", "pattern": "go-http-client|java/|okhttp|apache-httpclient|httpclient|curl/|wget/|node-fetch|axios/|got/|libcurl", "level": 3, "desc": "程序化 HTTP 客户端（curl/java/okhttp 等，严格模式）" }
+  ]
+}

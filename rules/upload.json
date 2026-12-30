@@ -1,0 +1,28 @@
+{
+  "category": "upload",
+  "title": "恶意文件上传",
+  "description": "检测 multipart 上传中的可执行脚本文件名（php/jsp/asp/sh 等）、双扩展名、路径穿越，以及一句话木马/大马内容特征。仅检测 multipart 请求体。",
+  "prefilter": "filename=|<\\?php|<\\?=|<\\?jsp|<%@|\\b(eval|assert|system|shell_exec|passthru|exec)\\s*\\(|base64_decode|gzinflate|str_rot13|move_uploaded_file|\\$_(post|get|request|cookie)\\s*\\[|\\.(php\\d?|phtml|phar|pht|phps|asp|aspx|asa|cer|cdx|ashx|asmx|jsp|jspx|jspa|jsw|jsv|jhtml|sh|bash|cgi|pl|py|exe|bat|cmd|msi|dll|scr|vbs|ps1|htaccess)([.\"\\s;]|$)|runtime|wscript|activexobject|fsockopen|socket_create|stream_socket_client|set_time_limit|processstartinfo|response\\.write|execute_global|processbuilder|/dev/tcp|\\bnc\\s+-",
+  "scopes": ["body"],
+  "rules": [
+    { "id": "upload-001", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*\\.(php\\d?|phtml|phar|pht|phps|phtm|phpjs|php-s)(\\.|[\"\\r\\n;]|\\s|$)", "level": 1, "desc": "上传 PHP 脚本文件" },
+    { "id": "upload-002", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*\\.(asp|aspx|asa|cer|cdx|ashx|asmx|asax|jsp|jspx|jspa|jsw|jsv|jhtml)(\\.|[\"\\r\\n;]|\\s|$)", "level": 1, "desc": "上传 ASP/JSP 脚本文件" },
+    { "id": "upload-003", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*\\.(sh|bash|cgi|pl|py|exe|bat|cmd|msi|dll|scr|vbs|ps1|htaccess|htpasswd|service|socket|jar|war)(\\.|[\"\\r\\n;]|\\s|$)", "level": 2, "desc": "上传可执行/脚本文件" },
+    { "id": "upload-004", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*\\.(jpg|jpeg|png|gif|bmp|webp|txt|pdf|docx?|xlsx?|zip|rar|7z|mp[34]|avi|mov|svg|ico)\\.(php\\d?|phtml|phar|pht|asp|aspx|jsp|jspx|sh|cgi|py|pl)(\\.|[\"\\r\\n;]|\\s|$)", "level": 1, "desc": "双扩展名伪装" },
+    { "id": "upload-005", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*(\\.\\./|\\.\\.\\\\|%00|%2e%2e|/etc/|/tmp/|\\\\x00)", "level": 1, "desc": "文件名包含路径穿越/空字节" },
+    { "id": "upload-006", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*\\.(php\\d?|phtml|phar|asp|aspx|jsp|sh)\\.[a-z0-9]{1,4}[\"\\r\\n;]", "level": 1, "desc": "脚本扩展名后缀伪装 (x.php.jpg)" },
+    { "id": "upload-007", "pattern": "filename\\s*=\\s*\"?[^\"\\r\\n]*(\\.user\\.ini|\\.htaccess|web\\.config|php\\.ini|\\.php\\d?\\s*$)", "level": 1, "desc": "上传配置文件" },
+    { "id": "upload-008", "pattern": "<\\?php[^<]{0,600}\\b(eval|assert|system|shell_exec|passthru|exec|popen|proc_open|base64_decode|gzinflate|gzuncompress|str_rot13|preg_replace|move_uploaded_file|include|require|file_put_contents|call_user_func|array_map|array_filter|usort|register_shutdown_function)\\s*[\\(\\$\"']", "level": 1, "desc": "PHP 一句话木马 / Webshell" },
+    { "id": "upload-009", "pattern": "eval\\s*\\(\\s*\\$_(post|get|request|cookie)|@?eval\\s*\\(\\s*(base64_decode|gzinflate|str_rot13|stripslashes|urldecode)\\s*\\(", "level": 1, "desc": "eval 接收请求参数" },
+    { "id": "upload-010", "pattern": "<\\?php[^<]{0,3000}\\b(system|passthru|shell_exec|exec|popen|proc_open)\\s*\\(\\s*(\\$\\w+|['\"](/bin/|cmd|powershell|curl|wget|id;|whoami|cat /etc|nc |python|perl|rm -rf))", "level": 1, "desc": "PHP 执行系统命令" },
+    { "id": "upload-011", "pattern": "\\b(fsockopen|socket_create|stream_socket_client|socket_connect)\\s*\\(\\s*['\"]?\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|/dev/tcp/\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|set_time_limit\\s*\\(\\s*0\\s*\\)[^;]{0,200}(fsockopen|curl_init|socket_create)", "level": 1, "desc": "反弹 Shell / 回连" },
+    { "id": "upload-012", "pattern": "<\\?php[^<]{0,3000}\\b(gzinflate|str_rot13|base64_decode|rawurldecode|urldecode|convert_uudecode|hex2bin|pack)\\s*\\(\\s*[\"'][A-Za-z0-9+/=%]{80,}|\\$\\w+\\s*=\\s*str_rot13|\\$\\w+\\s*=\\s*base64_decode\\s*\\(\\s*\\$", "level": 1, "desc": "加密混淆的 Webshell" },
+    { "id": "upload-013", "pattern": "Runtime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec|<%@\\s*page[^>]*import\\s*=\\s*['\"](java\\.io|java\\.util|java\\.net|javax\\.servlet)|<%[\\s@=!][^%]{0,200}Runtime|javax\\.script|ProcessBuilder", "level": 1, "desc": "JSP Webshell" },
+    { "id": "upload-014", "pattern": "wscript\\.shell|processstartinfo|eval\\s*\\(\\s*request|execute(_global)?\\s*\\(\\s*request|response\\.write\\s+eval|<%@\\s*Page[^>]*Language\\s*=\\s*['\"]?(C#|VB)", "level": 1, "desc": "ASP/ASPX Webshell" },
+    { "id": "upload-015", "pattern": "<\\?php|<\\?=|<\\?php\\s|<\\?\\s*php|<\\?jsp|<%@\\s*(page|include)|<%[\\s@=!]", "level": 2, "desc": "上传内容包含脚本标签" },
+    { "id": "upload-016", "pattern": "\\$_(post|get|request|cookie|server)\\s*\\[\\s*['\"a-z0-9_]*\\s*\\][^\\n]{0,200}\\(|\\$\\w+\\s*=\\s*\\$_(post|get|request|cookie)\\s*\\[", "level": 2, "desc": "上传内容接收请求参数" },
+    { "id": "upload-017", "pattern": "move_uploaded_file\\s*\\(|\\b(is_uploaded_file)\\s*\\(", "level": 2, "desc": "上传内容含 move_uploaded_file" },
+    { "id": "upload-018", "pattern": "#!/usr/bin/(perl|python\\d?|ruby|bash)|#!/bin/(ba)?sh", "level": 2, "desc": "上传脚本解释器文件 (shebang)" },
+    { "id": "upload-020", "pattern": "MZ\\x90\\x00\\x03|\\x7fELF|#!\\/usr\\/bin\\/env", "level": 3, "desc": "上传可执行二进制（严格模式）" }
+  ]
+}

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+plugin/gmwaf/static/
+plugin/gmwaf/payload/
+*.tar.gz
+*.zip

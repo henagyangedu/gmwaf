@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "items": [
+    { "pattern": "^/\\.well-known/acme-challenge/", "note": "Let's Encrypt 证书验证目录" }
+  ]
+}

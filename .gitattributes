@@ -1,0 +1,5 @@
+# 仓库内一律 LF：脚本和配置会在 Linux 上执行/读取，不能被 Windows 的 autocrlf 换成 CRLF
+* text=auto eol=lf
+*.png binary
+*.xdb binary
+*.ico binary

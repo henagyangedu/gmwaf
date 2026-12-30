@@ -1,0 +1,3 @@
+{
+  "categories": ["sensitive", "sqli", "xss", "rce", "lfi", "scanner", "upload"]
+}
