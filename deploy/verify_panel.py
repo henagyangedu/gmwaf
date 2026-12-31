@@ -57,6 +57,14 @@ def main():
         check('入口 JS 使用表单编码', b'x-www-form-urlencoded' in r.data)
     else:
         check('入口 JS', False, 'index.html 中未找到资源引用')
+    # 攻击地图的地图数据块按需加载（入口里没有引用），要能通过面板取到
+    import glob as _glob
+    chunks = _glob.glob('/www/server/panel/plugin/gmwaf/static/assets/world-*.js')
+    if chunks:
+        r = c.get('/gmwaf/static/assets/' + os.path.basename(chunks[0]))
+        check('地图数据块', r.status_code == 200 and len(r.data) > 10000, '-> %s %d bytes' % (r.status_code, len(r.data)))
+    else:
+        check('地图数据块', False, 'static/assets 下没有 world-*.js')
     r = c.get('/gmwaf/static/../gmwaf_main.py')
     check('目录穿越被拒绝', r.status_code == 404, '-> %s' % r.status_code)
 
@@ -169,6 +177,33 @@ def main():
     r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'attack_logs', 'method': 'GET', 'data': json.dumps({'host': 'example.invalid', 'size': '1'})})
     j = json.loads(r.data)
     check('攻击日志按域名筛选', j.get('ok') is True and (j['data'].get('total') == 0), '-> %s' % (j.get('msg') or j['data'].get('total')))
+
+    print('== 4d. 攻击地图 / 服务器位置')
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/server_location', 'method': 'GET', 'data': json.dumps({'refresh': 1})})
+    j = json.loads(r.data)
+    d = j.get('data') or {}
+    orig = d
+    check('服务器位置接口', j.get('ok') is True and d.get('mode') in ('auto', 'manual') and 'code' in d, '-> mode=%s ip=%s %s %s' % (d.get('mode'), d.get('ip'), d.get('country'), d.get('province')))
+    check('服务器位置已定位到国家 / 地区', bool(d.get('code')), '-> %s' % (d.get('msg') or ' · '.join(x for x in (d.get('country'), d.get('province')) if x)))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/attack_map', 'method': 'GET', 'data': json.dumps({'range': '30d'})})
+    j = json.loads(r.data)
+    d = j.get('data') or {}
+    check('攻击地图数据含主要攻击类型', j.get('ok') is True and isinstance(d.get('country_codes'), dict) and isinstance(d.get('country_top'), dict) and isinstance(d.get('province_top'), dict), '-> countries=%d total=%s' % (len(d.get('country_codes') or {}), d.get('total')))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/server_location', 'method': 'PUT', 'data': json.dumps({'mode': 'manual', 'country': 'CN', 'province': '广东'})})
+    j = json.loads(r.data)
+    d = j.get('data') or {}
+    check('手动指定服务器位置', j.get('ok') is True and d.get('mode') == 'manual' and d.get('code') == 'CN' and d.get('province') == '广东', '-> %s' % (j.get('msg') or d.get('country')))
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/server_location', 'method': 'PUT', 'data': json.dumps({'mode': 'manual', 'country': 'US', 'province': '加州'})})
+    check('国外不能指定省份', json.loads(r.data).get('ok') is False)
+    # 恢复为测试前的设置
+    back = {'mode': orig.get('mode', 'auto')}
+    if back['mode'] == 'manual':
+        m = orig.get('manual') or {}
+        back.update({'country': m.get('country', ''), 'province': m.get('province', '')})
+    r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'geo/server_location', 'method': 'PUT', 'data': json.dumps(back)})
+    j = json.loads(r.data)
+    d = j.get('data') or {}
+    check('恢复服务器位置设置', j.get('ok') is True and d.get('mode') == orig.get('mode') and (d.get('manual') or None) == (orig.get('manual') or None), '-> mode=%s' % d.get('mode'))
 
     print('== 5. 页面壳')
     r = c.get('/plugin?action=getConfigHtml&name=gmwaf', headers=H)
