@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-GmWaf 地区限制 / 观察模式端到端验证（在服务器上以 root 运行：python3 /www/server/gmwaf/deploy/verify_region.py）
+GmWaf 地区限制 / 观察模式 / 处置方式 端到端验证（1.3.0 起地区限制默认阻断：连接直接断开，用例里同时验证"拒绝"返回 403 页面）（在服务器上以 root 运行：python3 /www/server/gmwaf/deploy/verify_region.py）
 
 原理：临时把 127.0.0.1 加入"可信代理"，用 X-Forwarded-For 伪装客户端 IP，直接请求本机 Nginx 上的真实站点，
       验证地区限制、自定义分组与观察模式在引擎中生效；结束后把 global.json、region_groups.json 恢复原样。
@@ -54,11 +54,16 @@ def main():
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
             conn = http.client.HTTPSConnection('127.0.0.1', 443, context=ctx, timeout=15)
-            conn.request('GET', path, headers={'Host': host, 'User-Agent': UA, 'X-Forwarded-For': xff})
-            resp = conn.getresponse()
-            body = resp.read(4000).decode('utf-8', 'ignore')
-            conn.close()
-            out.append((resp.status, body))
+            try:
+                conn.request('GET', path, headers={'Host': host, 'User-Agent': UA, 'X-Forwarded-For': xff})
+                resp = conn.getresponse()
+                body = resp.read(4000).decode('utf-8', 'ignore')
+                out.append((resp.status, body))
+            except Exception:
+                # 阻断（nginx 444）：连接直接断开，没有响应
+                out.append((444, ''))
+            finally:
+                conn.close()
         return out
 
     geo = api('GET', 'geo/status')['data']
@@ -80,13 +85,17 @@ def main():
     host = host or 'localhost'
     print('测试站点域名: %s   当前模式: %s' % (host, g.get('mode')))
 
-    def apply(region, mode=None, cc=None):
+    def apply(region, mode=None, cc=None, actions=None):
         ng = json.loads(backup)
         tp = list(ng.get('trusted_proxies') or [])
         if '127.0.0.1' not in tp:
             tp.append('127.0.0.1')
         ng['trusted_proxies'] = tp
         ng['region'] = region
+        # 1.3.0 起地区限制默认"阻断"（静默断开）；除专门验证处置方式的用例外，这里都设为"拒绝"以便用 403 页面判断命中
+        ng['actions'] = dict(ng.get('actions') or {})
+        ng['actions']['region'] = 'reject'
+        ng['actions'].update(actions or {})
         if mode:
             ng['mode'] = mode
         if cc:
@@ -104,10 +113,14 @@ def main():
         st, body = hit(host, '8.8.8.8')[0]
         check('基线（无限制）8.8.8.8 可访问', st == 200, '-> %s' % st)
 
-        print('== 拦截模式：deny 国外')
+        print('== 拦截模式：deny 国外（处置方式：默认阻断）')
+        apply({'enabled': True, 'mode': 'deny', 'areas': ['国外']}, actions={'region': 'block'})
+        st, body = hit(host, '8.8.4.4')[0]
+        check('deny 国外 阻断 8.8.4.4(美国)：连接直接断开', st == 444, '-> %s %s' % (st, body[:60].replace('\n', ' ')))
+        print('== 拦截模式：deny 国外（处置方式：拒绝）')
         apply({'enabled': True, 'mode': 'deny', 'areas': ['国外']})
         st, body = hit(host, '8.8.8.8')[0]
-        check('deny 国外 拦截 8.8.8.8(美国)', st == 403 and '地区' in body, '-> %s %s' % (st, body[:60].replace('\n', ' ')))
+        check('deny 国外 拒绝 8.8.8.8(美国)：403 提示页', st == 403 and '地区' in body, '-> %s %s' % (st, body[:60].replace('\n', ' ')))
         st, body = hit(host, '1.2.4.8')[0]
         check('deny 国外 放行 1.2.4.8(中国)', st == 200, '-> %s' % st)
         st, body = hit(host, '223.5.5.5')[0]
@@ -226,7 +239,9 @@ def main():
         check('关闭地区限制后 8.8.8.8 可访问', st == 200, '-> %s' % st)
         time.sleep(1.2)
         logs = (api('GET', 'attack_logs?cat=region&action=block&size=5')['data'].get('rows') or [])
-        check('地区拦截已写入攻击日志', len(logs) >= 1, '-> %d 条' % len(logs))
+        check('地区拒绝已写入攻击日志（动作 = 拒绝）', len(logs) >= 1, '-> %d 条' % len(logs))
+        drops = (api('GET', 'attack_logs?cat=region&action=drop&size=5')['data'].get('rows') or [])
+        check('地区阻断已写入攻击日志（动作 = 阻断）', len(drops) >= 1, '-> %d 条' % len(drops))
         for l in logs[:3]:
             print('       %s %s %s -> %s | %s' % (l['ip'], l['rule'], l['action'], l.get('host'), l.get('region')))
         if logs:

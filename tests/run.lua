@@ -553,17 +553,26 @@ do
         function(cfg, ip) if ip == '8.8.8.8' then return false, 'raw-region', '国外' end return true, '', '' end)
 
     local cfg, res, ev
-    -- 拦截模式：地区命中 → 拦截
+    -- 拦截模式：地区命中 → 默认阻断（静默断开 444，不返回任何内容）
     reset(); cfg = mk({ region_on = true })
     res = engine.evaluate(cfg)
     eq(action.is_exit(res), true, 'block mode: region hit exits')
-    eq(ngx.status, 403, 'block mode: region hit status 403')
-    eq(table.concat(body), 'example.com|8.8.8.8|地区访问限制：所在地区被限制访问|国外', 'block page shows reason and area')
+    eq(res.code, 444, 'region default action drops silently')
+    eq(ngx.status, 200, 'region drop leaves status untouched'); eq(#body, 0, 'region drop has no body')
     ev = events_of()
     eq(#ev, 1, 'block mode: one region event')
-    eq(ev[1].cat, 'region', 'region event cat'); eq(ev[1].action, 'block', 'region event action'); eq(ev[1].rule, '国外', 'region event rule label')
+    eq(ev[1].cat, 'region', 'region event cat'); eq(ev[1].action, 'drop', 'region drop event action'); eq(ev[1].status, 444, 'region drop event status')
+    eq(ev[1].rule, '国外', 'region event rule label')
     eq(ev[1].matched, 'raw-region', 'region event matched'); eq(ev[1].host, 'example.com', 'region event host'); eq(ev[1].site, '*', 'region event site')
     eq(events.stat_get('blocked'), 1, 'block mode: blocked stat'); eq(events.stat_get('cat:region'), 1, 'cat:region stat')
+    -- 处置方式设为拒绝：返回阻断页（说明原因与地区）
+    reset(); cfg = mk({ region_on = true }); cfg.global.actions = { region = 'reject' }
+    res = engine.evaluate(cfg)
+    eq(res.code, 200, 'region reject exits after page'); eq(ngx.status, 403, 'region reject status 403')
+    eq(table.concat(body), 'example.com|8.8.8.8|地区访问限制：所在地区被限制访问|国外', 'region reject page shows reason and area')
+    ev = events_of()
+    eq(#ev, 1, 'region reject: one region event'); eq(ev[1].action, 'block', 'region reject event action'); eq(ev[1].status, 403, 'region reject event status')
+    eq(events.stat_get('cat:region'), 1, 'cat:region stat')
     -- 观察模式：地区命中 → 只记录不拦截
     reset(); cfg = mk({ region_on = true }); cfg.global.mode = 'observe'
     eq(engine.evaluate(cfg), nil, 'observe mode: region hit allowed')
@@ -624,6 +633,229 @@ do
     -- 观察模式：普通请求不产生任何记录
     reset(); cfg = mk(); cfg.global.mode = 'observe'
     eq(engine.evaluate(cfg), nil, 'observe mode: normal request allowed'); eq(#events_of(), 0, 'observe mode: normal request no event')
+    -- 请求方法过滤：默认拒绝（页面），设为阻断时静默断开
+    reset(); cfg = mk(); cfg.global.methods = { enabled = true, allowed_set = {} }
+    res = engine.evaluate(cfg)
+    eq(res.code, 200, 'method filter rejects with page'); eq(ngx.status, 403, 'method filter status 403')
+    ev = events_of(); eq(ev[1].action, 'block', 'method reject event action'); eq(ev[1].status, 403, 'method reject event status')
+    reset(); cfg = mk(); cfg.global.methods = { enabled = true, allowed_set = {} }; cfg.global.actions = { method = 'block' }
+    res = engine.evaluate(cfg)
+    eq(res.code, 444, 'method filter drops when set to block'); eq(#body, 0, 'method drop has no body')
+    ev = events_of(); eq(ev[1].action, 'drop', 'method drop event action'); eq(ev[1].status, 444, 'method drop event status')
+    -- IP 黑名单 / 封禁：默认拒绝；处置方式设为阻断时静默断开
+    reset('9.9.9.9'); cfg = mk(); cfg.black_m = ip.build_matcher({ { ip = '9.9.9.9', note = 'test' } })
+    res = engine.evaluate(cfg)
+    eq(ngx.status, 403, 'blacklist default reject status'); eq(events_of()[1].action, 'block', 'blacklist default reject event')
+    reset('9.9.9.9'); cfg = mk(); cfg.black_m = ip.build_matcher({ { ip = '9.9.9.9', note = 'test' } }); cfg.global.actions = { ban = 'block' }
+    eq(engine.evaluate(cfg).code, 444, 'blacklist drops when ban action is block'); eq(events_of()[1].action, 'drop', 'blacklist drop event')
+    reset(); cfg = mk(); cfg.global.actions = { ban = 'block' }
+    for i = 1, 3 do eq(engine.evaluate(cfg), nil, 'ban-as-block: cc request ' .. i .. ' allowed') end
+    res = engine.evaluate(cfg)
+    eq(res.code, 200, 'cc over limit still returns page when cc action is reject'); eq(ngx.status, 403, 'cc over limit page status')
+    ev = events_of(); eq(ev[1].action, 'ban', 'cc ban event'); eq(ev[1].status, 403, 'cc ban event status')
+    eq(engine.evaluate(cfg).code, 444, 'banned ip dropped silently on next request')
+    eq(events_of()[1].action, 'drop', 'banned hit drop event')
+    -- CC 阻断优先于人机验证模式
+    reset(); cfg = mk(); cfg.global.cc.mode = 'js'; cfg.global.actions = { cc = 'block' }
+    for i = 1, 3 do eq(engine.evaluate(cfg), nil, 'cc silent with js mode: request ' .. i .. ' allowed') end
+    eq(engine.evaluate(cfg).code, 444, 'cc action block wins over js challenge'); eq(#body, 0, 'cc silent issues no challenge page')
+    -- 开放时间：全天关闭的计划（默认拒绝：503 提示页，不显示下次开放）
+    local schedule = require('schedule')
+    local closed_plan = schedule.build({ enabled = true, week = {} })
+    local open_plan = schedule.build({ enabled = true, week = { string.rep('1', 24), string.rep('1', 24), string.rep('1', 24), string.rep('1', 24), string.rep('1', 24), string.rep('1', 24), string.rep('1', 24) } })
+    reset(); cfg = mk(); cfg.unknown_site.plan = closed_plan
+    res = engine.evaluate(cfg)
+    eq(action.is_exit(res), true, 'schedule closed exits'); eq(ngx.status, 503, 'schedule closed status 503')
+    eq(ngx.header['Retry-After'], nil, 'schedule closed without next open has no Retry-After')
+    local page = table.concat(body)
+    eq(page:find('<h1>系统暂未开放访问</h1>', 1, true) ~= nil, true, 'schedule page default title')
+    eq(page:find('example.com', 1, true) ~= nil, true, 'schedule page shows host')
+    eq(page:find('暂未安排', 1, true) ~= nil, true, 'schedule page shows no next open')
+    eq(page:find('<script>', 1, true), nil, 'schedule page has no script')
+    ev = events_of()
+    eq(#ev, 1, 'schedule closed: one event'); eq(ev[1].cat, 'schedule', 'schedule event cat'); eq(ev[1].action, 'block', 'schedule reject event action')
+    eq(ev[1].status, 503, 'schedule reject event status'); eq(ev[1].rule, closed_plan.hours_text, 'schedule event rule is hours text')
+    eq(events.stat_get('cat:schedule'), 1, 'cat:schedule stat')
+    eq(engine.evaluate(cfg) ~= nil, true, 'schedule closed: second request also refused')
+    eq(#events_of(), 0, 'schedule events rate limited per IP')
+    eq(cc.is_banned('8.8.8.8'), nil, 'schedule closed requests never reach CC')
+    -- 阻断：静默断开
+    reset(); cfg = mk(); cfg.unknown_site.plan = closed_plan; cfg.global.actions = { schedule = 'block' }
+    res = engine.evaluate(cfg)
+    eq(res.code, 444, 'schedule action block drops'); eq(#body, 0, 'schedule drop has no body')
+    ev = events_of(); eq(ev[1].action, 'drop', 'schedule drop event action'); eq(ev[1].status, 444, 'schedule drop event status')
+    -- 观察模式：只记录
+    reset(); cfg = mk(); cfg.unknown_site.plan = closed_plan; cfg.global.mode = 'observe'
+    eq(engine.evaluate(cfg), nil, 'observe mode: schedule closed allowed'); eq(#body, 0, 'observe mode: schedule no page')
+    ev = events_of(); eq(#ev, 1, 'observe mode: schedule event'); eq(ev[1].action, 'observe', 'observe mode: schedule event action'); eq(ev[1].status, 0, 'observe mode: schedule event status 0')
+    -- 例外 IP：只跳过开放时间检查（仍受 CC 等其它检查）
+    reset(); cfg = mk(); cfg.unknown_site.plan = schedule.build({ enabled = true, week = {}, exempt = { { ip = '8.8.8.0/24', note = 'office' } } })
+    eq(engine.evaluate(cfg), nil, 'exempt ip allowed when closed'); eq(#events_of(), 0, 'exempt ip produces no schedule event')
+    for i = 1, 2 do eq(engine.evaluate(cfg), nil, 'exempt ip still counted by cc ' .. i) end
+    eq(engine.evaluate(cfg) ~= nil, true, 'exempt ip still subject to cc limit'); eq(cc.is_banned('8.8.8.8').r, 'cc', 'exempt ip cc ban reason')
+    reset(); cfg = mk(); cfg.unknown_site.plan = schedule.build({ enabled = true, week = {}, exempt = { { ip = '8.8.8.0/24', expire = os.time() - 10 } } })
+    eq(engine.evaluate(cfg) ~= nil, true, 'expired exempt entry ignored')
+    -- 计划关闭 / 全天开放 / 站点不限制：不产生任何记录
+    reset(); cfg = mk(); cfg.unknown_site.plan = schedule.build({ enabled = false, week = {} })
+    eq(engine.evaluate(cfg), nil, 'disabled plan allows'); eq(#events_of(), 0, 'disabled plan no event')
+    reset(); cfg = mk(); cfg.unknown_site.plan = open_plan
+    eq(engine.evaluate(cfg), nil, 'all-open plan allows'); eq(#events_of(), 0, 'all-open plan no event')
+    -- 提示页：文案、联系方式、下次开放与 Retry-After（今天按自定义日期关闭，其余日子 00:00 起开放一小时）
+    reset(); cfg = mk()
+    cfg.unknown_site.plan = schedule.build({ enabled = true, tz_offset = 480, week = { '0', '1', '1', '1', '1', '1', '1' },
+        notice = { title = 'OA 系统 <休息中>', subtitle = '', contact = '如需协助请联系信息部' },
+        holidays = { closed = { os.date('!%Y-%m-%d', os.time() + 8 * 3600) } } })
+    res = engine.evaluate(cfg)
+    eq(ngx.status, 503, 'custom notice status'); eq(tonumber(ngx.header['Retry-After']) ~= nil, true, 'Retry-After present when next open exists')
+    page = table.concat(body)
+    eq(page:find('OA 系统 &lt;休息中&gt;', 1, true) ~= nil, true, 'notice title escaped')
+    eq(page:find('<p class="contact">如需协助请联系信息部</p>', 1, true) ~= nil, true, 'notice contact shown')
+    eq(page:find('当前不在系统开放时间内', 1, true) ~= nil, true, 'default subtitle kept')
+    eq(page:find('<script>', 1, true), nil, 'notice page has no script')
+    -- 自定义 HTML：占位符替换并转义
+    reset(); cfg = mk()
+    cfg.unknown_site.plan = schedule.build({ enabled = true, week = { '0', '1', '1', '1', '1', '1', '1' },
+        notice = { html = '{HOST}|{TITLE}|{HOURS}|{NEXT}|<b>{CONTACT}</b>|{URI}', contact = 'a<b>' },
+        holidays = { closed = { os.date('!%Y-%m-%d', os.time() + 8 * 3600) } } })
+    engine.evaluate(cfg)
+    page = table.concat(body)
+    eq(page:find('example.com|系统暂未开放访问|', 1, true) ~= nil, true, 'custom html placeholders replaced')
+    eq(page:find('<b>a&lt;b&gt;</b>', 1, true) ~= nil, true, 'custom html escapes contact')
+    eq(page:sub(-1), '/', 'custom html ends with uri')
+    eq(page:find('{HOST}', 1, true), nil, 'custom html leaves no placeholder')
+end
+
+-- ---------------------------------------------------------------------
+-- schedule：开放时间计划（日期换算、节假日日历、周网格、调休、例外 IP）
+-- ---------------------------------------------------------------------
+section('schedule')
+do
+    local schedule = require('schedule')
+    eq(schedule.days_from_civil(1970, 1, 1), 0, 'days_from_civil epoch')
+    eq(schedule.days_from_civil(2027, 1, 1), 20819, 'days_from_civil 2027-01-01')
+    eq(schedule.date_str(0), '1970-01-01', 'date_str epoch'); eq(schedule.date_str(-1), '1969-12-31', 'date_str before epoch')
+    eq(schedule.date_str(schedule.days_from_civil(2026, 12, 31)), '2026-12-31', 'date round trip')
+    eq(schedule.wday_of(schedule.days_from_civil(2026, 12, 31)), 4, '2026-12-31 is thursday')
+    eq(schedule.wday_of(schedule.days_from_civil(2026, 10, 1)), 4, '2026-10-01 is thursday')
+    eq(schedule.wday_of(schedule.days_from_civil(2027, 1, 31)), 7, '2027-01-31 is sunday')
+    eq(schedule.wday_of(schedule.days_from_civil(2027, 10, 1)), 5, '2027-10-01 is friday')
+    eq(select(1, schedule.parse_date('2024-02-29')), 2024, 'parse_date leap day')
+    eq(schedule.parse_date('2026-02-30'), nil, 'parse_date rejects impossible day')
+    eq(schedule.parse_date('2027-1-5'), nil, 'parse_date rejects short form')
+    eq(schedule.parse_date(20270101), nil, 'parse_date rejects number')
+    -- 法定节假日日历（仓库内 rules/holidays.json，2026 / 2027 两年按国务院通知）
+    local cal = schedule.load_calendar((arg[1] or '.') .. '/rules/holidays.json')
+    eq(cal.closed['2027-02-05'], '春节', 'calendar holiday name'); eq(cal.closed['2027-02-13'], '春节', 'calendar holiday last day')
+    eq(cal.closed['2027-02-14'], nil, 'makeup day is not a holiday'); eq(cal.work['2027-01-31'], true, 'calendar makeup day')
+    eq(cal.work['2026-02-14'], true, 'calendar 2026 makeup day'); eq(cal.closed['2026-09-25'], '中秋节', 'calendar 2026 mid-autumn')
+    eq(cal.closed['2026-12-31'], nil, 'calendar working day not holiday')
+    eq(cal.years[2026], 33, 'calendar 2026 holiday day count'); eq(cal.years[2027], 29, 'calendar 2027 holiday day count')
+    eq(cal.years[2028], nil, 'calendar 2028 not covered')
+    local nocal = schedule.load_calendar('/nonexistent/holidays.json')
+    eq(next(nocal.closed), nil, 'missing calendar file gives empty calendar')
+    eq(next(schedule.load_calendar(nil).work), nil, 'nil path gives empty calendar')
+    -- 北京时间 2027-01-01 00:00 = 1798761600
+    local function ts(y, m, d, hh, mm) return schedule.days_from_civil(y, m, d) * 86400 + (hh or 0) * 3600 + (mm or 0) * 60 - 480 * 60 end
+    eq(ts(2027, 1, 1), 1798732800, 'beijing midnight epoch'); eq(schedule.days_from_civil(2027, 1, 1) * 86400, 1798761600, 'utc midnight epoch')
+    local ZERO = string.rep('0', 24)
+    local OPEN = string.rep('0', 8) .. string.rep('1', 12) .. string.rep('0', 4)
+    local plan = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, OPEN } }, cal)
+    eq(plan.enabled, true, 'plan enabled'); eq(plan.tz, 480, 'plan default tz')
+    eq(plan.week[6], ZERO, 'missing weekend rows padded as closed')
+    eq(plan.common, OPEN, 'common hours of mon-fri')
+    eq(plan.hours_text, '周一至周五 08:00-20:00；周六至周日 不开放（法定节假日不开放）', 'plan hours text')
+    eq(schedule.is_open(plan, ts(2027, 1, 4, 9)), true, 'monday 09:00 open')
+    eq(schedule.is_open(plan, ts(2027, 1, 4, 7)), false, 'monday 07:00 closed')
+    eq(schedule.is_open(plan, ts(2027, 1, 4, 19, 59)), true, 'monday 19:59 open')
+    eq(schedule.is_open(plan, ts(2027, 1, 4, 20)), false, 'monday 20:00 closed')
+    eq(schedule.is_open(plan, ts(2027, 1, 9, 10)), false, 'saturday closed')
+    eq(schedule.is_open(plan, ts(2027, 2, 8, 10)), false, 'spring festival monday closed')
+    eq(schedule.is_open(plan, ts(2027, 1, 31, 10)), true, 'makeup sunday open with workday hours')
+    eq(schedule.is_open(plan, ts(2027, 1, 31, 21)), false, 'makeup sunday closed outside workday hours')
+    eq(schedule.is_open(plan, ts(2027, 1, 31, 7)), false, 'makeup sunday closed before workday hours')
+    local _, row, ds, wday = schedule.day(plan, schedule.days_from_civil(2027, 1, 31))
+    eq(row, OPEN, 'makeup day uses common row'); eq(ds, '2027-01-31', 'day date'); eq(wday, 7, 'day weekday')
+    local kind = schedule.day(plan, schedule.days_from_civil(2027, 2, 8))
+    eq(kind, 'holiday', 'holiday day kind'); kind = schedule.day(plan, schedule.days_from_civil(2027, 1, 4))
+    eq(kind, 'normal', 'weekday day kind'); kind = schedule.day(plan, schedule.days_from_civil(2027, 1, 31))
+    eq(kind, 'work', 'makeup day kind')
+    -- 下次开放
+    eq(schedule.next_open(plan, ts(2027, 1, 4, 7)), ts(2027, 1, 4, 8), 'next open same day')
+    eq(schedule.next_open(plan, ts(2027, 1, 8, 20)), ts(2027, 1, 11, 8), 'next open after weekend')
+    eq(schedule.next_open(plan, ts(2027, 2, 4, 20)), ts(2027, 2, 14, 8), 'next open is makeup day before next workday')
+    eq(schedule.next_open(plan, ts(2027, 1, 31, 9)), ts(2027, 1, 31, 10), 'next open skips current hour when open now')
+    eq(plan._next ~= nil, true, 'next open cached on plan')
+    eq(schedule.fmt_next(plan, ts(2027, 1, 4, 8)), '2027-01-04（周一）08:00', 'fmt_next')
+    eq(schedule.fmt(ts(2027, 1, 4, 8, 5), 480), '2027-01-04 08:05', 'fmt')
+    eq(schedule.fmt(ts(2027, 1, 1), 0), '2026-12-31 16:00', 'fmt utc')
+    eq(schedule.fmt_next(plan, nil), '', 'fmt_next nil')
+    -- 调休：不跟随时补班日按周末处理
+    local nofollow = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, OPEN }, holidays = { follow_makeup = false } }, cal)
+    eq(schedule.is_open(nofollow, ts(2027, 1, 31, 10)), false, 'makeup sunday closed when not following makeup days')
+    eq(schedule.is_open(nofollow, ts(2027, 2, 8, 10)), false, 'holidays still closed when not following makeup days')
+    eq(schedule.next_open(nofollow, ts(2027, 2, 4, 20)), ts(2027, 2, 15, 8), 'next open skips makeup day when not following')
+    -- 不启用节假日日历：一切按星期
+    local nohol = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, OPEN }, holidays = { enabled = false } }, cal)
+    eq(schedule.is_open(nohol, ts(2027, 2, 8, 10)), true, 'holiday open when calendar disabled')
+    eq(schedule.is_open(nohol, ts(2027, 1, 31, 10)), false, 'makeup sunday stays closed when calendar disabled')
+    eq(nohol.hours_text, '周一至周五 08:00-20:00；周六至周日 不开放', 'hours text without holiday note')
+    -- 单日指定、自定义关闭 / 开放日期（优先级高于日历）
+    local ov = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, OPEN }, holidays = { overrides = { ['2027-01-31'] = 'closed', ['2027-01-09'] = 'work', ['2027-01-10'] = 'x', ['bad'] = 'work' },
+        closed = { '2027-01-04' }, open = { '2027-01-16' } } }, cal)
+    eq(schedule.is_open(ov, ts(2027, 1, 31, 10)), false, 'override closed wins over makeup day')
+    eq(schedule.is_open(ov, ts(2027, 1, 9, 10)), true, 'override work opens a saturday')
+    eq(ov.overrides['2027-01-10'], nil, 'bad override value dropped'); eq(ov.overrides['bad'], nil, 'bad override date dropped')
+    eq(schedule.is_open(ov, ts(2027, 1, 4, 9)), false, 'custom closed date closes a workday')
+    eq(schedule.is_open(ov, ts(2027, 1, 16, 10)), true, 'custom open date opens a saturday')
+    kind = schedule.day(ov, schedule.days_from_civil(2027, 1, 4)); eq(kind, 'closed', 'custom closed kind')
+    kind = schedule.day(ov, schedule.days_from_civil(2027, 1, 16)); eq(kind, 'open', 'custom open kind')
+    -- 自定义开放日期优先于法定节假日
+    local openhol = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, OPEN }, holidays = { open = { '2027-02-08' } } }, cal)
+    eq(schedule.is_open(openhol, ts(2027, 2, 8, 10)), true, 'custom open date overrides holiday')
+    -- 工作日共同时段：周五只开上午时，补班日只开上午；周五仍按自己的行
+    local AM = string.rep('0', 8) .. string.rep('1', 4) .. string.rep('0', 12)
+    local common = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, AM } }, cal)
+    eq(common.common, AM, 'common hours intersection')
+    eq(schedule.is_open(common, ts(2027, 1, 31, 10)), true, 'makeup day within common hours')
+    eq(schedule.is_open(common, ts(2027, 1, 31, 13)), false, 'makeup day outside common hours')
+    eq(schedule.is_open(common, ts(2027, 1, 8, 10)), true, 'friday keeps its own hours'); eq(schedule.is_open(common, ts(2027, 1, 8, 13)), false, 'friday afternoon closed')
+    local nocommon = schedule.build({ enabled = true, week = { ZERO, OPEN, OPEN, OPEN, OPEN } }, cal)
+    eq(nocommon.common, ZERO, 'no common hours falls back to monday row')
+    eq(schedule.is_open(nocommon, ts(2027, 1, 31, 10)), false, 'makeup day closed when monday closed')
+    -- 全天关闭 / 多时段
+    local closed = schedule.build({ enabled = true, week = {} }, cal)
+    eq(closed.any_open, false, 'empty week has no open hour'); eq(schedule.is_open(closed, ts(2027, 1, 4, 9)), false, 'empty week closed')
+    eq(schedule.next_open(closed, ts(2027, 1, 4, 9)), nil, 'no next open for empty week')
+    eq(schedule.ranges('000000001111111100000000'), '08:00-16:00', 'ranges single')
+    eq(schedule.ranges('000000001111000011110000'), '08:00-12:00、16:00-20:00', 'ranges multiple')
+    eq(schedule.ranges(ZERO), '', 'ranges none'); eq(schedule.ranges(string.rep('1', 24)), '00:00-24:00', 'ranges full day')
+    local TWO = '000000001111000011110000'
+    local two = schedule.build({ enabled = true, week = { TWO, TWO, TWO, TWO, TWO, TWO, TWO } }, cal)
+    eq(two.hours_text, '周一至周日 08:00-12:00、16:00-20:00（法定节假日不开放）', 'hours text multi window')
+    eq(schedule.is_open(two, ts(2027, 1, 4, 13)), false, 'lunch break closed'); eq(schedule.is_open(two, ts(2027, 1, 4, 17)), true, 'afternoon window open')
+    eq(schedule.next_open(two, ts(2027, 1, 4, 12)), ts(2027, 1, 4, 16), 'next open skips closed window')
+    -- 规范化：非法字符、短行、非字符串行
+    local w = schedule.normalize_week({ '0101', 'abc', 12 })
+    eq(w[1], '0101' .. string.rep('0', 20), 'week row bad chars zeroed'); eq(w[2], ZERO, 'week row letters zeroed')
+    eq(w[3], ZERO, 'week non-string row zeroed'); eq(#w, 7, 'week always 7 rows')
+    -- 时区
+    eq(schedule.build({ tz_offset = 9999 }).tz, 480, 'tz out of range reset'); eq(schedule.build({ tz_offset = 'abc' }).tz, 480, 'tz non-numeric reset')
+    eq(schedule.build({ tz_offset = 0 }).tz, 0, 'tz zero kept'); eq(schedule.build({}).tz, 480, 'tz default')
+    local utc = schedule.build({ enabled = true, week = { OPEN, OPEN, OPEN, OPEN, OPEN }, tz_offset = 0 }, cal)
+    eq(schedule.is_open(utc, ts(2027, 1, 4, 1)), false, '01:00 beijing is 17:00 previous day in utc: closed')
+    eq(schedule.is_open(utc, ts(2027, 1, 4, 16)), true, '16:00 beijing is 08:00 utc: open')
+    eq(schedule.is_open(plan, ts(2027, 1, 4, 16)), true, '16:00 beijing open in beijing plan')
+    eq(schedule.build(nil).enabled, false, 'nil raw builds disabled plan')
+    -- 例外 IP
+    local now = os.time()
+    local ex = schedule.build({ enabled = true, week = {}, exempt = { { ip = '10.0.0.0/8', note = 'office' }, { ip = '1.2.3.4', expire = now - 10 }, 'bad-ip', '9.9.9.9' } })
+    eq(#ex.exempt_m.bad, 1, 'exempt bad entry reported')
+    eq(schedule.is_exempt(ex, ip.ipv4_to_num('10.1.2.3'), nil, now), true, 'exempt cidr')
+    eq(schedule.is_exempt(ex, ip.ipv4_to_num('11.1.2.3'), nil, now), false, 'exempt other ip')
+    eq(schedule.is_exempt(ex, ip.ipv4_to_num('1.2.3.4'), nil, now), false, 'exempt expired ignored')
+    eq(schedule.is_exempt(ex, ip.ipv4_to_num('1.2.3.4'), nil, now - 100), true, 'exempt not yet expired')
+    eq(schedule.is_exempt(ex, ip.ipv4_to_num('9.9.9.9'), nil, now), true, 'exempt string entry')
+    eq(schedule.is_exempt(plan, ip.ipv4_to_num('10.1.2.3'), nil, now), false, 'no exempt list never exempts')
 end
 
 -- ---------------------------------------------------------------------

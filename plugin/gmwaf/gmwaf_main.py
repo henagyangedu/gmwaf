@@ -44,11 +44,29 @@ class gmwaf_main:
         except Exception:
             return 'panel'
 
+    # 操作者的真实 IP：带给守护进程写操作日志，并在控制台"开放时间 → 例外 IP"里用于快速添加当前 IP
+    def _client_ip(self):
+        try:
+            import public
+            ip = public.get_client_ip()
+            if ip:
+                return str(ip).strip()
+        except Exception:
+            pass
+        try:
+            from flask import request
+            return (request.remote_addr or '').strip()
+        except Exception:
+            return ''
+
     def _call(self, method, ep, data=None, timeout=90):
         import requests
         cfg = self._daemon()
         url = 'http://%s/api/%s' % (cfg.get('listen', '127.0.0.1:6886'), ep)
         headers = {'Authorization': 'Bearer %s' % cfg.get('token', ''), 'X-WAF-User': self._user()}
+        client = self._client_ip()
+        if client:
+            headers['X-WAF-Client'] = client
         if method == 'GET':
             r = requests.get(url, params=data if isinstance(data, dict) else None, headers=headers, timeout=timeout)
         else:

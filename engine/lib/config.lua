@@ -9,6 +9,7 @@
 --   conf/custom_rules.json   {"version":1,"rules":[{"id","name","scope","pattern","action","level","enabled","site"}]}
 --   conf/region_groups.json  {"version":1,"groups":[{"id","name","areas":[...]}]}  自定义地区分组（可选，缺省视为没有分组）
 --   rules/<category>.json    内置规则集（见 rules.lua）
+--   rules/holidays.json      法定节假日与调休上班日日历（见 schedule.lua；缺失时只按周网格判断）
 -- 变更检测：conf/.version 内容（gmwafd 每次写入后更新）；若不存在则对所有文件做 md5 指纹。
 
 local M = {}
@@ -16,6 +17,7 @@ local M = {}
 local json = require('json')
 local ip = require('ip')
 local rules = require('rules')
+local schedule = require('schedule')
 
 local base = WAF_BASE or '/www/server/gmwaf'
 M.base = base
@@ -58,10 +60,15 @@ local G_DEFAULTS = {
     spider_bypass = { enabled = true },
     cc = { enabled = true, cycle = 10, threshold = 120, block_time = 300, mode = 'block', count_static = false, pass_ttl = 1800 },
     param_whitelist = {},
+    -- 处置方式（三层模型）：reject = 拒绝（返回说明页面），block = 阻断（静默断开连接，不返回任何内容）
+    actions = { rule = 'reject', method = 'reject', cc = 'reject', ban = 'reject', region = 'block', schedule = 'reject' },
+    -- 开放时间计划（结构见 schedule.lua）；默认关闭
+    schedule = { enabled = false, tz_offset = 480 },
 }
 
 local S_DEFAULTS = {
     enabled = true, defense_level = 0, -- 0 表示跟随全局
+    schedule_mode = 'global', -- global 跟随全局 / custom 本站单独设置 / off 不限制
     rules = { sensitive = true, sqli = true, xss = true, rce = true, lfi = true, scanner = true, upload = true },
     cc = {}, auto_ban = {}, region = { enabled = false, mode = 'deny', areas = {} },
     url_whitelist = {}, param_whitelist = {}, ip_whitelist = {}, ip_blacklist = {},
@@ -202,6 +209,18 @@ local function load_all()
     g.cc.count_static = g.cc.count_static == true
     g.methods.allowed_set = to_set(g.methods.allowed)
     if type(g.region) == 'table' then g.region.areas = norm_areas(g.region.areas) end
+    -- 处置方式：只接受 reject / block，其余回到默认值
+    g.actions = type(g.actions) == 'table' and g.actions or {}
+    for k, dflt in pairs(G_DEFAULTS.actions) do
+        local v = g.actions[k]
+        g.actions[k] = (v == 'reject' or v == 'block') and v or dflt
+    end
+    -- 开放时间：全局计划 + 法定节假日日历（rules/holidays.json，缺失时为空日历）
+    local calendar = schedule.load_calendar(M.rules_dir .. 'holidays.json')
+    g.plan = schedule.build(type(g_in.schedule) == 'table' and g_in.schedule or nil, calendar)
+    if #g.plan.exempt_m.bad > 0 then
+        errors[#errors + 1] = 'global.json: 开放时间的例外 IP 存在无法解析的条目'
+    end
 
     -- 3. 站点
     local s_in = raw['sites.json']
@@ -235,6 +254,17 @@ local function load_all()
             site.auto_ban.threshold = clamp_num(site.auto_ban.threshold, 1, 100000, 10)
             site.auto_ban.window = clamp_num(site.auto_ban.window, 1, 86400, 60)
             site.auto_ban.ban_time = clamp_num(site.auto_ban.ban_time, 1, 86400 * 30, 600)
+            -- 开放时间：global 跟随全局计划 / custom 本站单独设置 / off 不限制
+            if site.schedule_mode ~= 'custom' and site.schedule_mode ~= 'off' then site.schedule_mode = 'global' end
+            site.plan = nil
+            if site.schedule_mode == 'custom' then
+                site.plan = schedule.build(type(s.schedule) == 'table' and s.schedule or nil, calendar)
+                if #site.plan.exempt_m.bad > 0 then
+                    errors[#errors + 1] = 'sites.json: 站点 ' .. s.name .. ' 的开放时间例外 IP 存在无法解析的条目'
+                end
+            elseif g.plan.enabled then
+                site.plan = g.plan
+            end
             -- 主机名集合：name + hosts（别名）
             local hl = { s_lower(s.name) }
             if type(s.hosts) == 'table' then for _, h in ipairs(s.hosts) do if type(h) == 'string' and h ~= '' then hl[#hl + 1] = s_lower(s_gsub(h, '%s+', '')) end end end
@@ -330,7 +360,7 @@ local function load_all()
         black_m = black_m, white_m = white_m, trusted_m = trusted_m,
         url_wl = gwl, categories = categories, cat_order = cat_names, custom_all = custom_all, groups = groups,
         static_ext = to_set(g.inspect.skip_static_ext), bypass_hosts = to_set(g.bypass_hosts),
-        param_wl = to_set(g.param_whitelist),
+        param_wl = to_set(g.param_whitelist), calendar = calendar,
         errors = errors, invalid = invalid,
         loaded_at = math.floor(ngx.now()), load_ms = math.floor((ngx.now() - t0) * 1000 + 0.5),
     }
@@ -339,6 +369,7 @@ local function load_all()
     for k, v in pairs(S_DEFAULTS) do u[k] = type(v) == 'table' and merge(v, nil) or v end
     u.name = '*'; u.enabled = true; u.defense_level = 0; u.host_list = {}
     u.cc = merge(g.cc, {}); u.auto_ban = merge(g.auto_ban, {})
+    u.schedule_mode = 'global'; u.plan = g.plan.enabled and g.plan or nil
     u.white_m = ip.build_matcher({}); u.black_m = ip.build_matcher({}); u.url_wl = {}; u.param_wl = {}; u.custom = custom_all
     cfg.unknown_site = u
     return cfg

@@ -4,8 +4,16 @@
   "mode": "observe",
   "defense_level": 2,
   "unknown_host": "protect",
-  "block": { "status": 403, "type": "html", "redirect_url": "" },
-  "bypass_hosts": ["127.0.0.1", "localhost", "phpmyadmin"],
+  "block": {
+    "status": 403,
+    "type": "html",
+    "redirect_url": ""
+  },
+  "bypass_hosts": [
+    "127.0.0.1",
+    "localhost",
+    "phpmyadmin"
+  ],
   "trusted_proxies": [],
   "inspect": {
     "args": true,
@@ -13,9 +21,70 @@
     "body": true,
     "max_body_size": 262144
   },
-  "methods": { "enabled": false, "allowed": ["GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE", "PATCH"] },
-  "auto_ban": { "enabled": true, "threshold": 10, "window": 60, "ban_time": 600 },
-  "spider_bypass": { "enabled": true },
-  "cc": { "enabled": true, "cycle": 10, "threshold": 120, "block_time": 300, "mode": "block", "count_static": false, "pass_ttl": 1800 },
-  "param_whitelist": []
+  "methods": {
+    "enabled": false,
+    "allowed": [
+      "GET",
+      "POST",
+      "HEAD",
+      "OPTIONS",
+      "PUT",
+      "DELETE",
+      "PATCH"
+    ]
+  },
+  "auto_ban": {
+    "enabled": true,
+    "threshold": 10,
+    "window": 60,
+    "ban_time": 600
+  },
+  "spider_bypass": {
+    "enabled": true
+  },
+  "cc": {
+    "enabled": true,
+    "cycle": 10,
+    "threshold": 120,
+    "block_time": 300,
+    "mode": "block",
+    "count_static": false,
+    "pass_ttl": 1800
+  },
+  "param_whitelist": [],
+  "actions": {
+    "rule": "reject",
+    "method": "reject",
+    "cc": "reject",
+    "ban": "reject",
+    "region": "block",
+    "schedule": "reject"
+  },
+  "schedule": {
+    "enabled": false,
+    "tz_offset": 480,
+    "week": [
+      "000000001111111111110000",
+      "000000001111111111110000",
+      "000000001111111111110000",
+      "000000001111111111110000",
+      "000000001111111111110000",
+      "000000000000000000000000",
+      "000000000000000000000000"
+    ],
+    "holidays": {
+      "enabled": true,
+      "follow_makeup": true,
+      "closed": [],
+      "open": [],
+      "overrides": {}
+    },
+    "notice": {
+      "title": "",
+      "subtitle": "",
+      "contact": "",
+      "html": ""
+    },
+    "exempt": []
+  }
 }

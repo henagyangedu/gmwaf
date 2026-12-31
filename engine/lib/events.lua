@@ -19,7 +19,7 @@ local LOG_DIR = WAF_LOG_DIR or (base .. '/logs/events/')
 local RUN_DIR = WAF_RUN_DIR or (base .. '/run/')
 local t_concat = table.concat
 
-M.VERSION = '1.2.0'
+M.VERSION = '1.3.0'
 M.LOG_DIR = LOG_DIR
 M.RUN_DIR = RUN_DIR
 
@@ -183,7 +183,7 @@ local function heartbeat_tick(premature)
         local workers = ngx.worker.count()
         local pids = ngx.worker.pids()
         local by_cat = {}
-        for _, cat in ipairs({ 'sensitive', 'sqli', 'xss', 'rce', 'lfi', 'scanner', 'upload', 'custom', 'cc', 'ip_black', 'method', 'region', 'captcha', 'challenge' }) do
+        for _, cat in ipairs({ 'sensitive', 'sqli', 'xss', 'rce', 'lfi', 'scanner', 'upload', 'custom', 'cc', 'ip_black', 'method', 'region', 'schedule', 'captcha', 'challenge' }) do
             by_cat[cat] = M.stat_get('cat:' .. cat)
         end
         local rt = {

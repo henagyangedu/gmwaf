@@ -1,4 +1,4 @@
--- gmwaf :: action.lua  处置输出（阻断页 / 重定向 / 断连 / JSON / 二进制）
+-- gmwaf :: action.lua  处置输出（拒绝页 / 重定向 / 断连 / 非开放时间提示页 / JSON / 二进制）
 --
 -- 注意：ngx.exit()/ngx.redirect() 通过抛出 Lua 错误来终止请求，若被 pcall 捕获会导致"看似拦截、实则放行"。
 -- 因此本模块只负责写状态码/响应头/响应体，并返回哨兵 EXIT(code)，由 engine.handle() 在 pcall 之外调用 ngx.exit。
@@ -6,13 +6,15 @@
 local M = {}
 
 local util = require('util')
+local schedule = require('schedule')
 local s_match = string.match
+local floor = math.floor
 local TYPE_NAMES = {
     sensitive = '敏感文件/目录访问', sqli = 'SQL注入', xss = 'XSS跨站脚本', rce = '命令/代码注入',
     lfi = '路径穿越/文件包含', scanner = '扫描器/恶意客户端', upload = '恶意文件上传',
     custom = '自定义规则', cc = 'CC攻击防护', ip_black = 'IP黑名单', method = '不允许的请求方法',
     region = '地区访问限制', ban = 'IP已被临时封禁', auto = '攻击次数过多，IP已自动封禁', manual = 'IP已被封禁',
-    challenge = '人机验证', captcha = '人机验证', engine_error = '引擎内部错误',
+    challenge = '人机验证', captcha = '人机验证', engine_error = '引擎内部错误', schedule = '非开放时间',
 }
 M.TYPE_NAMES = TYPE_NAMES
 
@@ -116,7 +118,14 @@ local function brand_page(block, site, vars)
     return html
 end
 
--- 输出拦截响应。vars: IP TYPE RULE URI TIME HOST EXPIRE SITE
+-- ---------------------------------------------------------------------
+-- 阻断（三层模型）：静默断开连接。nginx 444 不返回任何响应，访客看不到页面与服务器信息
+-- ---------------------------------------------------------------------
+function M.drop()
+    return EXIT(444)
+end
+
+-- 输出拦截响应（拒绝：返回说明页面）。vars: IP TYPE RULE URI TIME HOST EXPIRE SITE
 function M.block(cfg, site, vars)
     local block = (cfg and cfg.global and cfg.global.block) or {}
     local btype = block.type or 'html'
@@ -138,6 +147,67 @@ function M.block(cfg, site, vars)
     ngx.status = tonumber(block.status) or 403
     ngx.header.content_type = 'text/html; charset=utf-8'
     ngx.header['Cache-Control'] = 'no-store'
+    ngx.say(html)
+    return EXIT(ngx.HTTP_OK)
+end
+
+-- ---------------------------------------------------------------------
+-- 非开放时间提示页（503 + Retry-After）：说明开放时间、下次开放时间与当前时间；联系方式可留空。
+-- 文案来自开放时间计划的 notice；自定义 HTML（Pro）与默认页使用同一组占位符。
+-- ---------------------------------------------------------------------
+local SCHEDULE_DEFAULTS = { title = '系统暂未开放访问', subtitle = '当前不在系统开放时间内，请在开放时间段内访问。' }
+local SCHEDULE_TPL = [[<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{TITLE} - {HOST}</title>
+<style>*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#f6f8fb 0%,#eef2f8 100%);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#303133}
+.card{width:100%;max-width:520px;margin:24px 16px;background:#fff;border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.06);padding:36px 32px;text-align:center;border-top:4px solid #2f6fed}
+.clock{width:52px;height:52px;border-radius:50%;background:#2f6fed;margin:0 auto 16px;display:flex;align-items:center;justify-content:center}
+.clock svg{width:26px;height:26px}
+h1{font-size:22px;margin:0 0 10px;word-break:break-word}
+.sub{color:#606266;font-size:14px;line-height:1.7;margin:0 0 22px;word-break:break-word}
+.info{margin:0;padding:14px 18px;background:#f7f8fa;border-radius:10px;text-align:left;font-size:13px;line-height:1.9;color:#606266;word-break:break-all}
+.info b{color:#909399;font-weight:400;display:inline-block;min-width:70px}
+.contact{color:#606266;font-size:14px;line-height:1.7;margin:18px 0 0;word-break:break-word}
+.foot{margin-top:22px;text-align:center;color:#909399;font-size:13px;word-break:break-word}
+.foot small{display:block;color:#c0c4cc;font-size:12px}
+</style></head><body><div class="card">
+<div class="clock"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+<h1>{TITLE}</h1><p class="sub">{SUBTITLE}</p>
+<div class="info"><div><b>开放时间</b>{HOURS}</div><div><b>下次开放</b>{NEXT}</div><div><b>当前时间</b>{TIME}</div><div><b>您的 IP</b>{IP}</div></div>
+]] .. '\1CONTACT\2' .. [[
+<div class="foot">{HOST}<small>由 感梦nginx防火墙 提供防护</small></div>
+</div></body></html>]]
+
+-- plan：schedule.build 的结果；now：当前 Unix 时间戳
+function M.schedule_page(cfg, site, plan, ctx, now)
+    local notice = plan.notice or {}
+    local next_ts = schedule.next_open(plan, now)
+    local contact = util.trim(notice.contact or '')
+    local v = {
+        IP = ctx.ip or '-', HOST = ctx.host or '', URI = util.truncate(ctx.uri_raw, 300),
+        TIME = schedule.fmt(now, plan.tz), SITE = (site and site.name) or '',
+        TITLE = (notice.title ~= '' and notice.title) or SCHEDULE_DEFAULTS.title,
+        SUBTITLE = (notice.subtitle ~= '' and notice.subtitle) or SCHEDULE_DEFAULTS.subtitle,
+        HOURS = plan.hours_text, CONTACT = contact,
+        NEXT = schedule.fmt_next(plan, next_ts),
+    }
+    if v.NEXT == '' then v.NEXT = '暂未安排，请稍后再试' end
+    local html
+    if notice.html ~= '' then
+        html = render(notice.html, v)
+    else
+        html = render(SCHEDULE_TPL, v)
+        local part = contact ~= '' and ('<p class="contact">' .. util.html_escape(contact) .. '</p>') or ''
+        html = html:gsub('\1(%u+)\2', function() return part end)
+    end
+    ngx.status = 503
+    ngx.header.content_type = 'text/html; charset=utf-8'
+    ngx.header['Cache-Control'] = 'no-store'
+    if next_ts then
+        local wait = next_ts - floor(now)
+        if wait < 1 then wait = 1 elseif wait > 31536000 then wait = 31536000 end
+        ngx.header['Retry-After'] = tostring(wait)
+    end
     ngx.say(html)
     return EXIT(ngx.HTTP_OK)
 end

@@ -2,10 +2,15 @@
 --
 -- 顺序：总开关 → 站点识别(按 host) → 客户端 IP → IP 白名单 → 临时封禁 → 人机验证端点 → IP 黑名单
 --       → 请求方法 → URL 白名单 → 敏感路径 → URI/参数/Cookie/请求体规则 → 扫描器 UA → 自定义规则
---       → 地区限制 → CC 防御（含人机验证）
+--       → 地区限制 → 开放时间 → CC 防御（含人机验证）
 --
--- 观察模式（global.mode = 'observe'）：规则命中、地区限制、CC 防御都只记录不拦截；
+-- 观察模式（global.mode = 'observe'）：规则命中、地区限制、开放时间、CC 防御都只记录不拦截；
 -- IP 黑名单与请求方法过滤属于管理员明确指定的拒绝项，仍然生效。
+--
+-- 处置方式（三层模型，global.actions 按项目配置）：
+--   拒绝（reject）：请求被拒绝，返回说明页面（阻断页 / 品牌页 / 非开放时间提示页），事件 action = block
+--   阻断（block）：静默断开连接（nginx 444），不返回任何内容，事件 action = drop
+--   放行：全部检查通过。IP 白名单跳过全部检查；开放时间的例外 IP 只跳过开放时间检查。
 --
 -- 约定：本模块内任何拦截都通过 action 返回 EXIT 哨兵，并在 run() 末尾返回；
 --       真正的 ngx.exit() 由 handle() 在 pcall 之外调用（ngx.exit 会抛出 Lua 错误，不能被 pcall 吞掉）。
@@ -21,12 +26,14 @@ local cc = require('cc')
 local action = require('action')
 local events = require('events')
 local challenge = require('challenge')
+local schedule = require('schedule')
 
+local floor = math.floor
 local s_lower, s_match, s_sub = string.lower, string.match, string.sub
 local ngx_re_match = ngx.re.match
 local ngx_re_find = ngx.re.find
 
-local VERSION = '1.2.0'
+local VERSION = '1.3.0'
 M.VERSION = VERSION
 
 -- 地区限制钩子（由 region 模块通过 set_region 替换；默认恒为允许）
@@ -84,6 +91,19 @@ local function block_now(cfg, site, ctx, kind, rule_text, type_text, expire)
     ctx.exit_res = action.block(cfg, site, action.vars(ctx, site, kind, rule_text, type_text, expire))
 end
 
+-- 处置方式：'block' 阻断（静默断开） / 'reject' 拒绝（说明页面）。配置缺失或非法时用默认值
+local ACTION_DEFAULTS = { rule = 'reject', method = 'reject', cc = 'reject', ban = 'reject', region = 'block', schedule = 'reject' }
+local function action_of(g, key)
+    local a = g.actions
+    local v = type(a) == 'table' and a[key] or nil
+    if v ~= 'block' and v ~= 'reject' then v = ACTION_DEFAULTS[key] end
+    return v
+end
+
+local function drop_now(ctx)
+    ctx.exit_res = action.drop()
+end
+
 local function rule_text_of(rule)
     if not rule then return '' end
     local t = rule.id or ''
@@ -103,7 +123,8 @@ local function handle_hit(cfg, site, ctx, kind, rule, matched, scope, param)
     end
     events.stat_incr('blocked')
     events.stat_incr('cat:' .. kind)
-    push_event(ctx, site, kind, text, matched, scope, param, 'block', nil, cfg.global.block.status)
+    local silent = action_of(cfg.global, 'rule') == 'block'
+    push_event(ctx, site, kind, text, matched, scope, param, silent and 'drop' or 'block', nil, silent and 444 or cfg.global.block.status)
     -- 恶意容忍度：窗口内命中次数达到阈值自动封禁（模拟攻击的测试请求不计入，避免把模拟器自己封掉）
     local ab = site.auto_ban
     if not ctx.force and ab.enabled and ab.threshold > 0 then
@@ -179,15 +200,20 @@ local function run(cfg)
         return nil
     end
 
-    -- 临时封禁
+    -- 临时封禁（自动封禁 / CC 封禁 / 手动封禁）：默认拒绝并说明原因，可选阻断
     local ban = cc.is_banned(ip_addr)
     if ban then
         events.stat_incr('banned_hits')
+        local silent = action_of(g, 'ban') == 'block'
         if events.rate_once('banhit:' .. ip_addr, 60) then
-            push_event(ctx, site, 'ban', ban.r or 'ban', ip_addr, '', '', 'block', ban.e, g.block.status)
+            push_event(ctx, site, 'ban', ban.r or 'ban', ip_addr, '', '', silent and 'drop' or 'block', ban.e, silent and 444 or g.block.status)
         end
-        block_now(cfg, site, ctx, 'ban', ban.r or 'ban',
-            ban.r == 'cc' and 'CC攻击防护：IP已被临时封禁' or (ban.r == 'auto' and '攻击次数过多：IP已被自动封禁' or 'IP已被临时封禁'), ban.e)
+        if silent then
+            drop_now(ctx)
+        else
+            block_now(cfg, site, ctx, 'ban', ban.r or 'ban',
+                ban.r == 'cc' and 'CC攻击防护：IP已被临时封禁' or (ban.r == 'auto' and '攻击次数过多：IP已被自动封禁' or 'IP已被临时封禁'), ban.e)
+        end
         return ctx.exit_res
     end
 
@@ -195,26 +221,28 @@ local function run(cfg)
     local res = challenge.handle_endpoint(cfg, site, ctx)
     if res then return res end
 
-    -- IP 黑名单
+    -- IP 黑名单：默认拒绝（页面显示备注 / 原因），可选阻断
     local hit = ip.match(cfg.black_m, ip_num, ip_bin, now)
     if not hit and site.black_m.count > 0 then hit = ip.match(site.black_m, ip_num, ip_bin, now) end
     if hit then
         events.stat_incr('blocked')
         events.stat_incr('cat:ip_black')
+        local silent = action_of(g, 'ban') == 'block'
         if events.rate_once('bl:' .. ip_addr, 60) then
-            push_event(ctx, site, 'ip_black', hit.raw or ip_addr, ip_addr, 'ip', (hit.item and hit.item.note) or '', 'block', nil, g.block.status)
+            push_event(ctx, site, 'ip_black', hit.raw or ip_addr, ip_addr, 'ip', (hit.item and hit.item.note) or '', silent and 'drop' or 'block', nil, silent and 444 or g.block.status)
         end
-        block_now(cfg, site, ctx, 'ip_black', hit.raw or ip_addr, 'IP黑名单')
+        if silent then drop_now(ctx) else block_now(cfg, site, ctx, 'ip_black', hit.raw or ip_addr, 'IP黑名单') end
         return ctx.exit_res
     end
 
-    -- 请求方法过滤
+    -- 请求方法过滤：默认拒绝，可选阻断
     local m_cfg = g.methods
     if m_cfg.enabled and not m_cfg.allowed_set[method] then
         events.stat_incr('blocked')
         events.stat_incr('cat:method')
-        push_event(ctx, site, 'method', method, method, 'method', '', 'block', nil, g.block.status)
-        block_now(cfg, site, ctx, 'method', method, '不允许的请求方法')
+        local silent = action_of(g, 'method') == 'block'
+        push_event(ctx, site, 'method', method, method, 'method', '', silent and 'drop' or 'block', nil, silent and 444 or g.block.status)
+        if silent then drop_now(ctx) else block_now(cfg, site, ctx, 'method', method, '不允许的请求方法') end
         return ctx.exit_res
     end
 
@@ -242,7 +270,9 @@ local function run(cfg)
         if not rule then return false end
         local param = pairs_list and find_param(pairs_list, rule.pat) or ''
         if handle_hit(cfg, site, ctx, cat, rule, matched, scope, param) then
-            block_now(cfg, site, ctx, cat, rule_text_of(rule), action.type_name(cat))
+            local text = rule_text_of(rule)
+            if action_of(cfg.global, 'rule') == 'block' then drop_now(ctx)
+            else block_now(cfg, site, ctx, cat, text, action.type_name(cat)) end
             return true
         end
         return false
@@ -253,7 +283,8 @@ local function run(cfg)
         if not cr then return false end
         local param = pairs_list and find_param(pairs_list, cr.pat) or ''
         if handle_hit(cfg, site, ctx, 'custom', cr, cm, scope, param) then
-            block_now(cfg, site, ctx, 'custom', cr.desc or cr.id, '自定义规则')
+            if action_of(cfg.global, 'rule') == 'block' then drop_now(ctx)
+            else block_now(cfg, site, ctx, 'custom', cr.desc or cr.id, '自定义规则') end
             return true
         end
         return false
@@ -330,13 +361,47 @@ local function run(cfg)
             else
                 events.stat_incr('blocked')
                 events.stat_incr('cat:region')
+                -- 默认阻断（静默断开，不给被限制地区任何提示），可设为拒绝（返回阻断页）
+                local silent = action_of(g, 'region') == 'block'
                 if events.rate_once('rg:' .. ip_addr, 60) then
-                    push_event(ctx, site, 'region', rule_text, raw or '', 'ip', '', 'block', nil, g.block.status)
+                    push_event(ctx, site, 'region', rule_text, raw or '', 'ip', '', silent and 'drop' or 'block', nil, silent and 444 or g.block.status)
                 end
-                block_now(cfg, site, ctx, 'region', rule_text,
-                    whitelist and '地区访问限制：所在地区不在允许名单' or '地区访问限制：所在地区被限制访问')
+                if silent then
+                    drop_now(ctx)
+                else
+                    block_now(cfg, site, ctx, 'region', rule_text,
+                        whitelist and '地区访问限制：所在地区不在允许名单' or '地区访问限制：所在地区被限制访问')
+                end
                 return ctx.exit_res
             end
+        end
+    end
+
+    -- 8b) 开放时间（站点跟随全局计划或单独设置；例外 IP 只跳过本项检查，其余检查照常进行）
+    local plan = site.plan
+    if plan and plan.enabled and not schedule.is_open(plan, now) and not schedule.is_exempt(plan, ip_num, ip_bin, now) then
+        if g.mode == 'observe' then
+            -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
+            events.stat_incr('observe')
+            events.stat_incr('cat:schedule')
+            if events.rate_once('sch:' .. ip_addr, 60) then
+                push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'observe', nil, 0)
+            end
+        else
+            events.stat_incr('blocked')
+            events.stat_incr('cat:schedule')
+            if action_of(g, 'schedule') == 'block' then
+                if events.rate_once('sch:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'drop', nil, 444)
+                end
+                drop_now(ctx)
+            else
+                if events.rate_once('sch:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'block', nil, 503)
+                end
+                ctx.exit_res = action.schedule_page(cfg, site, plan, ctx, floor(now))
+            end
+            return ctx.exit_res
         end
     end
 
@@ -347,28 +412,35 @@ local function run(cfg)
         if not passed then
             local over = cc.cc_hit(ip_addr, site.name, c.cycle, c.threshold)
             if over then
-                local rule_text = 'cc ' .. c.cycle .. 's/' .. c.threshold
-                if g.mode == 'observe' then
-                    -- 观察模式：只计数记录，不封禁、不拦截、不下发人机验证（事件每个 IP 每分钟最多一条）
-                    events.stat_incr('observe')
-                    events.stat_incr('cat:cc')
-                    if events.rate_once('cco:' .. ip_addr, 60) then
-                        push_event(ctx, site, 'cc', rule_text, tostring(c.threshold), 'cc', '', 'observe', nil, 0)
-                    end
-                elseif c.mode == 'js' or c.mode == 'captcha' then
-                    return challenge.issue(cfg, site, ctx, c.mode)
-                else
-                    local banned = cc.ban(ip_addr, 'cc', site.name, c.block_time)
-                    events.stat_incr('cat:cc')
-                    events.stat_incr('blocked')
-                    local expire = math.floor(ngx.now() + c.block_time + 0.5)
-                    if banned then
-                        events.stat_incr('bans')
-                        push_event(ctx, site, 'cc', rule_text, tostring(c.threshold), 'cc', '', 'ban', expire, g.block.status)
-                    end
-                    block_now(cfg, site, ctx, 'cc', rule_text, 'CC攻击防护：请求过于频繁', expire)
-                    return ctx.exit_res
+            local rule_text = 'cc ' .. c.cycle .. 's/' .. c.threshold
+            if g.mode == 'observe' then
+                -- 观察模式：只计数记录，不封禁、不拦截、不下发人机验证（事件每个 IP 每分钟最多一条）
+                events.stat_incr('observe')
+                events.stat_incr('cat:cc')
+                if events.rate_once('cco:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'cc', rule_text, tostring(c.threshold), 'cc', '', 'observe', nil, 0)
                 end
+            else
+                -- 处置方式：默认按 CC 模式处理（人机验证 / 封禁并返回阻断页）；设为阻断时静默断开，不下发人机验证
+                local silent = action_of(g, 'cc') == 'block'
+                if not silent and (c.mode == 'js' or c.mode == 'captcha') then
+                    return challenge.issue(cfg, site, ctx, c.mode)
+                end
+                local banned = cc.ban(ip_addr, 'cc', site.name, c.block_time)
+                events.stat_incr('cat:cc')
+                events.stat_incr('blocked')
+                local expire = math.floor(ngx.now() + c.block_time + 0.5)
+                if banned then
+                    events.stat_incr('bans')
+                    push_event(ctx, site, 'cc', rule_text, tostring(c.threshold), 'cc', '', 'ban', expire, silent and 444 or g.block.status)
+                end
+                if silent then
+                    drop_now(ctx)
+                else
+                    block_now(cfg, site, ctx, 'cc', rule_text, 'CC攻击防护：请求过于频繁', expire)
+                end
+                return ctx.exit_res
+            end
             end
         end
     end
