@@ -11,6 +11,8 @@
 <!--
   控制台 SPA 由面板官方静态路由 /gmwaf/static/ 提供。放在 iframe 中与面板自身 JS/CSS 隔离；
   iframe 与面板同源，SPA 自行从父窗口读取 CSRF token（x-http-token）。
+  面板对该路由下的文件按 24 小时缓存：入口页文件名固定，升级后浏览器若沿用缓存里的旧入口，
+  会去加载已被替换的旧资源而显示空白，因此入口地址必须带参数（见下方脚本）。
 -->
 <iframe id="gmwaf-frame" class="gmwaf-shell" src="/gmwaf/static/index.html" frameborder="0" allow="clipboard-write"></iframe>
 <script type="text/javascript">
@@ -19,6 +21,8 @@
   // 若面板不执行本脚本（弹窗保持 700px），控制台自身也会以窄屏模式自适应。
   var frame = document.getElementById('gmwaf-frame');
   if (!frame) return;
+  // 每次打开给入口地址带上新参数，绕过浏览器对旧入口的缓存；带哈希名的资源文件不受影响，仍走缓存
+  if (frame.src.indexOf('?v=') < 0) frame.src = '/gmwaf/static/index.html?v=' + Date.now();
   var BAR = 36;
   function fit() {
     var vw = window.innerWidth || document.documentElement.clientWidth || 1200;

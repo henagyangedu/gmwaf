@@ -50,13 +50,25 @@ def main():
     print('== 1. 静态资源')
     r = c.get('/gmwaf/static/index.html')
     check('index.html', r.status_code == 200 and b'gmwaf/static/assets/' in r.data, '-> %s %s' % (r.status_code, r.headers.get('Content-Type', '')))
-    m = __import__('re').search(r'src="(/gmwaf/static/assets/[^"]+\.js)"', r.data.decode('utf-8', 'ignore'))
+    html = r.data.decode('utf-8', 'ignore')
+    refs = __import__('re').findall(r'(?:src|href)="(/gmwaf/static/assets/[^"]+)"', html)
+    m = __import__('re').search(r'src="(/gmwaf/static/assets/[^"]+\.js)"', html)
     if m:
         r = c.get(m.group(1))
         check('入口 JS', r.status_code == 200 and len(r.data) > 10000, '-> %s %d bytes' % (r.status_code, len(r.data)))
         check('入口 JS 使用表单编码', b'x-www-form-urlencoded' in r.data)
     else:
         check('入口 JS', False, 'index.html 中未找到资源引用')
+    # 入口引用的样式与预加载块缺任何一个控制台都会空白
+    bad = []
+    for u in refs:
+        if m and u == m.group(1):
+            continue
+        r = c.get(u)
+        ct = r.headers.get('Content-Type', '')
+        if r.status_code != 200 or not r.data or not ct.startswith(('text/javascript', 'text/css')):
+            bad.append('%s->%s %s' % (u.rsplit('/', 1)[1], r.status_code, ct))
+    check('入口引用的资源全部可取', bool(refs) and not bad, '-> %d 个' % len(refs) if not bad else '-> %s' % bad)
     # 攻击地图的地图数据块按需加载（入口里没有引用），要能通过面板取到
     import glob as _glob
     chunks = _glob.glob('/www/server/panel/plugin/gmwaf/static/assets/world-*.js')
@@ -208,6 +220,8 @@ def main():
     print('== 5. 页面壳')
     r = c.get('/plugin?action=getConfigHtml&name=gmwaf', headers=H)
     check('getConfigHtml', r.status_code == 200 and b'gmwaf-frame' in r.data, '-> %s %d bytes' % (r.status_code, len(r.data)))
+    # 面板按 24 小时缓存 /gmwaf/static/：外壳必须给入口地址带防缓存参数，否则升级后浏览器沿用旧入口显示空白
+    check('外壳入口地址带防缓存参数', b"?v=' + Date.now()" in r.data)
 
     print('\n结果: %d 通过, %d 失败' % (ok_n, fail_n))
     return 1 if fail_n else 0
