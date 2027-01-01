@@ -6,7 +6,7 @@ GmWaf 的卸载分三个层次，按需选择。任何一种都会先移除 `ngi
 |---|---|---|---|
 | `bash /www/server/gmwaf/deploy/uninstall.sh` | ✓ | ✓（之后可原样装回） | ✗ |
 | `bash /www/server/gmwaf/deploy/uninstall.sh --purge` | ✓ | ✗ | ✗ |
-| `bash /www/server/gmwaf/deploy/uninstall.sh --full` | ✓ | ✗ | ✓（并重启面板） |
+| `bash /www/server/gmwaf/deploy/uninstall.sh --full` | ✓ | ✗ | ✓（并重启面板；在面板的网页终端里执行时不重启） |
 
 ```bash
 # 1. 临时停用：保留配置和数据，重新执行安装命令即可恢复

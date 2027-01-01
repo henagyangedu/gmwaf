@@ -28,11 +28,11 @@ GmWaf（感梦nginx防火墙）提供三种安装方式，任选其一。**升�
 5. 备份 `nginx.conf` 后，在 `http {` 块中插入 `# >>> gmwaf:begin … # <<< gmwaf:end` 标记区块（幂等，重复执行只替换区块）；`nginx -t` 失败自动恢复原文件。
 6. 平滑重载 Nginx（不断连接），检查引擎心跳，再次比对各站点可用性。
 7. 安装并启动守护进程 `gmwafd`（systemd 服务，监听 `127.0.0.1:6886`）。守护进程启动后 5 秒内自动同步宝塔站点，之后每 10 分钟同步一次。
-8. 检测到宝塔面板时安装面板插件。
+8. 检测到宝塔面板时安装面板插件。首次安装、以及只更新了控制台页面的升级都**不需要重启面板**；只有插件主程序有更新时才会重启（约 5～10 秒），脚本会等面板恢复后再结束。
 
 ## 方式一：一键脚本
 
-以 root 执行：
+以 root 执行（SSH、服务器控制台、宝塔面板自带的网页终端里都可以）：
 
 ```bash
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
@@ -41,7 +41,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 脚本会从 Gitee 下载发布包（失败时自动切换 GitHub），用 `SHA256SUMS` 校验后安装。正常输出如下（节选）：
 
 ```text
-[gmwaf] 已下载 gmwaf 1.4.1（linux/amd64），SHA256 校验通过
+[gmwaf] 已下载 gmwaf 1.4.2（linux/amd64），SHA256 校验通过
 [gmwaf] 文件已安装到 /www/server/gmwaf（first，linux/amd64）
 [gmwaf] 写入默认配置 conf/global.json
   已加入白名单的本机地址: 10.0.0.12
@@ -52,9 +52,11 @@ nginx.conf 已修补（标记块位于第 29 行附近）
 [gmwaf] nginx 已平滑重载
 [smoke-live] 通过
 [gmwaf] gmwafd 已启动（active），监听 127.0.0.1:6886
-[gmwaf] 宝塔面板插件已安装：软件商店 → 第三方应用/已安装 → 感梦nginx防火墙
+[gmwaf] 宝塔面板插件已安装：软件商店 → 已安装 → 感梦nginx防火墙（已打开的面板页面请刷新一次）
 
-[gmwaf] GmWaf 感梦nginx防火墙 1.4.1 安装完成（linux/amd64，first）
+[gmwaf] GmWaf 感梦nginx防火墙 1.4.2 安装完成（linux/amd64，first）
+      安装目录 /www/server/gmwaf    配置 /www/server/gmwaf/conf    日志 /www/server/gmwaf/logs/events/    状态 /www/server/gmwaf/run/runtime.json
+      服务名 gmwafd（systemctl status gmwafd）
       当前为观察模式：命中规则的请求只记录到攻击日志，不拦截（手动加入黑名单的 IP 仍会拦截）
 ```
 
@@ -62,12 +64,14 @@ nginx.conf 已修补（标记块位于第 29 行附近）
 
 ```bash
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --no-plugin     # 不安装宝塔面板插件
-curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --version 1.4.1 # 安装指定版本（默认最新）
+curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --version 1.4.2 # 安装指定版本（默认最新）
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --mirror https://内网镜像/gmwaf   # 指定下载源
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --base /opt/gmwaf           # 指定安装目录
 ```
 
 `--mirror` 指向的目录下直接存放 `VERSION`、`SHA256SUMS` 和发布包，适合企业内网镜像。环境变量 `GMWAF_NGINX`、`GMWAF_NGINX_CONF`、`GMWAF_WEB_USER` 可分别指定 Nginx 可执行文件、主配置路径和运行用户（非宝塔环境一般能自动识别，无需设置）。
+
+在宝塔面板自带的网页终端里执行也可以：不需要重启面板时直接完成；需要重启时（插件主程序有更新）终端连接会随面板重启断开，面板几秒后自动恢复，这时安装已经完成，重新打开面板即可。
 
 ## 方式二：宝塔面板「导入插件」
 
@@ -90,7 +94,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --b
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing        # 应显示 OK
-tar -xzf gmwaf-1.4.1-linux-amd64.tar.gz
+tar -xzf gmwaf-1.4.2-linux-amd64.tar.gz
 cd gmwaf
 bash install.sh
 ```
@@ -102,7 +106,7 @@ bash install.sh
 ## 装完如何验证
 
 1. **安装输出**：以 `安装完成` 结尾，中间有 `[precheck] 通过` 和 `[smoke-live] 通过`。
-2. **控制台**：宝塔面板 → 软件商店 → 第三方应用 → 感梦nginx防火墙 → 设置。总览页顶部显示「引擎在线」，右上角能看到当前模式。
+2. **控制台**：宝塔面板 → 软件商店 → 已安装（或「第三方应用」分类）→ 感梦nginx防火墙 → 设置。总览页顶部显示「引擎在线」，右上角能看到当前模式。
 
 ![总览](images/dashboard.png)
 3. **模拟攻击**：打开「模拟攻击」页，选择站点后点「开始模拟」。观察模式下结果应为「放行（观察）」，攻击日志里出现对应记录；拦截模式下攻击用例应返回 403。

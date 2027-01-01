@@ -33,7 +33,7 @@ local s_lower, s_match, s_sub = string.lower, string.match, string.sub
 local ngx_re_match = ngx.re.match
 local ngx_re_find = ngx.re.find
 
-local VERSION = '1.4.1'
+local VERSION = '1.4.2'
 M.VERSION = VERSION
 
 -- 地区限制钩子（由 region 模块通过 set_region 替换；默认恒为允许）

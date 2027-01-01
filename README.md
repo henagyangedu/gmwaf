@@ -1,7 +1,7 @@
 # GmWaf · 感梦nginx防火墙
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.4.1-green.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.4.2-green.svg)](VERSION)
 
 **自研的 Nginx-Lua 网站防火墙（WAF）**：直接运行在现有 Nginx 的 `access` 阶段，不重编译 Nginx、不改站点配置、随时可卸载回滚。可作为宝塔面板插件使用，也可以在任意带 `ngx_lua` 的 Nginx / OpenResty 上一键安装。
 
@@ -57,7 +57,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf gmwaf-1.4.1-linux-amd64.tar.gz && cd gmwaf && bash install.sh
+tar -xzf gmwaf-1.4.2-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 
 ### 安装后
@@ -100,7 +100,7 @@ engine/             Lua 引擎（init.lua / init_worker.lua / access.lua + lib/�
 rules/              内置规则（7 类 177 条）
 deploy/             nginx 片段、install.sh / uninstall.sh / precheck.sh / smoke_live.sh、systemd 单元、默认配置
 plugin/gmwaf/       宝塔面板插件壳（info.json、gmwaf_main.py、index.html、install.sh、图标）
-tests/run.lua       Lua 单元测试（536 项）
+tests/run.lua       Lua 单元测试（772 项）
 docs/               文档与截图
 LICENSE             GPL-3.0
 ```
@@ -132,4 +132,4 @@ luajit tests/run.lua "$PWD"      # 仓库里没有 IP 库（data/ip2region_v4.xd
 - 同一 Nginx 只能有一个 `access` 阶段的 Lua 钩子，与宝塔官方「Nginx防火墙」等互斥。
 - 控制台目前需要配合宝塔面板使用；独立控制台与转发网关模式在开发计划中。
 - 归属地库仅支持 IPv4。
-- 暂不包含攻击通知、规则云端更新、多服务器统一管理。
+- 暂不包含规则云端更新、多服务器统一管理（攻击通知为 Pro 功能，已支持）。

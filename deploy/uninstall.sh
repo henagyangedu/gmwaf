@@ -59,9 +59,14 @@ fi
 if [ "${FULL:-0}" -eq 1 ] && [ -d /www/server/panel ]; then
   rm -rf /www/server/panel/plugin/gmwaf
   rm -f /www/server/panel/BTPanel/static/img/soft_ico/ico-gmwaf.png /www/server/panel/BTPanel/static/img/soft_ico/ico-gmwaf.svg
-  # 面板缓存了插件列表，重启面板后软件商店里才会消失
-  if command -v bt >/dev/null 2>&1; then bt restart >/dev/null 2>&1 || true; fi
-  log "已移除宝塔面板插件"
+  # 软件商店列表每次请求都会重新扫描插件目录，条目随之消失；重启面板只是为了清掉首页"常用软件"之类的缓存。
+  # 在面板自己的网页终端 / 计划任务里执行时不重启：重启会连带结束本脚本，面板起不来（见 common.sh）
+  if gmwaf_in_panel_tree; then
+    log "已移除宝塔面板插件（面板里已打开的页面请刷新一次）"
+  else
+    gmwaf_panel_restart "让面板忘掉已移除的插件" || true
+    log "已移除宝塔面板插件"
+  fi
 fi
 
 if [ "$PURGE" -eq 1 ]; then

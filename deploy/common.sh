@@ -75,3 +75,96 @@ host_arch() {
     *) echo "$m" ;;
   esac
 }
+
+# ---------------------------------------------------------------------------------------------
+# 宝塔面板相关（只在装有面板的机器上由一键安装脚本 / uninstall.sh 调用）
+#
+# 面板的 bt restart 是先 kill -9 面板进程、再启动。如果本脚本正运行在面板自己的进程树里
+# （面板的网页终端、面板的计划任务），面板一停，本脚本也跟着被结束，重启停在"停"和"启"之间，
+# 面板就再也起不来。所以重启一律放到独立会话里执行，并等面板端口恢复后才返回。
+# ---------------------------------------------------------------------------------------------
+
+# 是否运行在面板自己的进程树里：沿父进程链查找命令行含 BT-Panel / BT-Task 的进程
+gmwaf_in_panel_tree() {
+  local pid=$$ cmd
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || break
+    case "$cmd" in *BT-Panel*|*BT-Task*) return 0 ;; esac
+    pid=$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+  done
+  return 1
+}
+
+# 面板主进程 / 任务进程的 pid（判断方式与面板启动脚本一致）
+gmwaf_panel_pids() { ps -eo pid=,args= 2>/dev/null | awk '/BT-Panel|runserver:app/ && !/awk|grep/ {printf "%s ", $1}'; }
+gmwaf_panel_task_pids() { ps -eo pid=,args= 2>/dev/null | awk '/BT-Task|task\.py/ && !/awk|grep/ {printf "%s ", $1}'; }
+
+# 本机探测面板端口：有 HTTP 响应（任何状态码）即视为在运行。没装 curl 时无法探测，按进程判断为准
+gmwaf_panel_alive() {
+  local port scheme code
+  command -v curl >/dev/null 2>&1 || return 0
+  port=$(tr -d '\r\n' < /www/server/panel/data/port.pl 2>/dev/null)
+  [ -n "$port" ] || return 2
+  scheme=http
+  [ "$(tr -d '\r\n' < /www/server/panel/data/ssl.pl 2>/dev/null)" = "True" ] && scheme=https
+  code=$(curl -sk -o /dev/null -m 3 -w '%{http_code}' "$scheme://127.0.0.1:$port/" 2>/dev/null) || true
+  [ -n "$code" ] && [ "$code" != "000" ]
+}
+
+# 等面板恢复：先等旧进程（$1，空格分隔的 pid）全部退出，再等主进程、任务进程重新出现且端口有响应，最长 $2 秒
+gmwaf_wait_panel() {
+  local old=$1 limit=$2 i p alive
+  for i in $(seq 1 15); do
+    alive=0
+    for p in $old; do kill -0 "$p" 2>/dev/null && alive=1; done
+    [ "$alive" -eq 0 ] && break
+    sleep 1
+  done
+  for i in $(seq 1 "$limit"); do
+    sleep 1
+    [ -n "$(gmwaf_panel_pids)" ] && [ -n "$(gmwaf_panel_task_pids)" ] && gmwaf_panel_alive && return 0
+  done
+  return 1
+}
+
+# 在独立会话里执行 bt restart 并等面板恢复。$1 说明为什么要重启（写进提示）。面板已恢复返回 0；没有恢复返回 1
+gmwaf_panel_restart() {
+  local why=$1 bt_bin old logf setsid_bin
+  bt_bin=$(command -v bt 2>/dev/null)
+  old=$(gmwaf_panel_pids)
+  if [ -z "$bt_bin" ] || [ -z "$old" ]; then
+    log "面板未在运行（或找不到 bt 命令），跳过面板重启"
+    return 0
+  fi
+  # 重启输出只给 root 看（面板启动时可能打印面板账号信息），成功后删除
+  logf=$GMWAF_BASE/run/bt-restart.log
+  [ -d "$GMWAF_BASE/run" ] || logf=/tmp/gmwaf-bt-restart.log
+  ( umask 077; : > "$logf" )
+  if gmwaf_in_panel_tree; then
+    echo
+    log "注意：本命令是在宝塔面板的网页终端（或面板的计划任务）里运行的。$why，需要重启面板；"
+    log "      重启时这个终端的连接会断开，属于正常现象：面板几秒后自动恢复，重新打开面板即可。"
+  else
+    log "$why，正在重启面板（约 5～10 秒）……"
+  fi
+  # 独立会话 + 脱离输入输出：当前终端即使随面板一起被结束，重启也会走完
+  setsid_bin=$(command -v setsid 2>/dev/null)
+  ${setsid_bin:+$setsid_bin} nohup sh -c "'$bt_bin' restart" >>"$logf" 2>&1 </dev/null &
+  if gmwaf_wait_panel "$old" 90; then
+    rm -f "$logf"
+    log "面板已恢复"
+    return 0
+  fi
+  log "面板在 90 秒内没有恢复，再执行一次 bt start……"
+  ${setsid_bin:+$setsid_bin} nohup sh -c "'$bt_bin' start" >>"$logf" 2>&1 </dev/null &
+  if gmwaf_wait_panel "" 60; then
+    rm -f "$logf"
+    log "面板已恢复"
+    return 0
+  fi
+  echo
+  log "错误：面板仍然无法访问。GmWaf 已安装完成并在运行，不受影响。"
+  log "      请在 SSH 或服务器控制台里（不要在面板的网页终端里）执行：bt restart"
+  grep -a -E 'Starting|Stopping|done|failed|Error|错误' "$logf" 2>/dev/null | tail -n 8 | sed 's/^/      /'
+  return 1
+}

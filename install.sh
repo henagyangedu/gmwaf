@@ -140,17 +140,23 @@ rm -rf "$BASE/backup/prev"
 # ---------------------------------------------------------------------
 # 4. 宝塔面板插件（可选）
 # ---------------------------------------------------------------------
+# 面板每次请求都扫描 plugin/ 目录并从磁盘读取页面壳、静态资源和 info.json，首次安装和只改前端都不用重启面板；
+# 面板进程里缓存的只有插件主程序 gmwaf_main.py，它内容变了才需要重启（gmwaf_panel_restart 见 deploy/common.sh）
 if [ "$NO_PLUGIN" -eq 0 ]; then
   if [ -d /www/server/panel/plugin ] && [ -d "$BASE/plugin/gmwaf" ]; then
     PD=/www/server/panel/plugin/gmwaf
+    MAIN_CHANGED=0
+    if [ -f "$PD/gmwaf_main.py" ] && ! cmp -s "$BASE/plugin/gmwaf/gmwaf_main.py" "$PD/gmwaf_main.py"; then MAIN_CHANGED=1; fi
     rm -rf "$PD" && mkdir -p /www/server/panel/plugin && cp -a "$BASE/plugin/gmwaf" "$PD" \
       && chmod -R go-w "$PD" && find "$PD" -type f -exec chmod 644 {} + && find "$PD" -type d -exec chmod 755 {} + \
       || die "面板插件复制失败"
     for ext in png svg; do
       [ -f "$PD/icon.$ext" ] && cp -f "$PD/icon.$ext" "/www/server/panel/BTPanel/static/img/soft_ico/ico-gmwaf.$ext"
     done
-    command -v bt >/dev/null 2>&1 && bt restart >/dev/null 2>&1
-    log "宝塔面板插件已安装：软件商店 → 第三方应用/已安装 → 感梦nginx防火墙"
+    log "宝塔面板插件已安装：软件商店 → 已安装 → 感梦nginx防火墙（已打开的面板页面请刷新一次）"
+    if [ "$MAIN_CHANGED" -eq 1 ]; then
+      gmwaf_panel_restart "插件主程序有更新" || exit 1
+    fi
   else
     log "未检测到宝塔面板（或使用了 --no-plugin），跳过面板插件；引擎与守护进程已生效"
   fi
@@ -163,12 +169,13 @@ CUR_MODE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("
 echo
 log "GmWaf 感梦nginx防火墙 $PKG_VER 安装完成（linux/$ARCH，$MODE）"
 echo "      安装目录 $BASE    配置 $BASE/conf    日志 $BASE/logs/events/    状态 $BASE/run/runtime.json"
+echo "      服务名 gmwafd（systemctl status gmwafd）"
 if [ "$CUR_MODE" = "observe" ]; then
   echo "      当前为观察模式：命中规则的请求只记录到攻击日志，不拦截（手动加入黑名单的 IP 仍会拦截）"
   echo "      建议运行 1～3 天，确认攻击日志里没有被误判的正常请求后，在控制台总览页点击「切换为拦截模式」"
 fi
 if [ -d /www/server/panel/plugin/gmwaf ]; then
-  echo "      控制台：宝塔面板 → 软件商店 → 第三方应用/已安装 → 感梦nginx防火墙"
+  echo "      控制台：宝塔面板 → 软件商店 → 已安装 → 感梦nginx防火墙"
 else
   echo "      接口：守护进程监听 127.0.0.1:6886（令牌见 $BASE/conf/daemon.json）；控制台需配合宝塔面板插件使用"
 fi
