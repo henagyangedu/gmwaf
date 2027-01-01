@@ -9,7 +9,7 @@
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `unknown directive "lua_shared_dict"`、`access_by_lua_file` | Nginx 没有编译 `ngx_lua` 模块 | 换用带 Lua 模块的 Nginx：宝塔用户在软件商店重装「Nginx」（选带 lua 的版本或直接使用默认编译参数），或改用 OpenResty |
-| `failed to load the 'resty.core' module` | ngx_lua ≥ 0.10.16 要求 `lua-resty-core` 库，但 Nginx 的 `lua_package_path` 里找不到 | 安装 `lua-resty-core` 与 `lua-resty-lrucache`，并在 `nginx.conf` 的 `lua_package_path` 中加入它们的路径；宝塔 Nginx 与 OpenResty 自带这两个库，不会出现此问题 |
+| `failed to load the 'resty.core' module` | ngx_lua ≥ 0.10.16 要求 `lua-resty-core` 库，但 Nginx 的 `lua_package_path` 里找不到 | 宝塔 Nginx 与 OpenResty 自带这两个库，安装脚本发现 Nginx 配置里没有 `lua_package_path` 时（较老的宝塔 Nginx 模板没有这一行）会自动在自己的区块里补上库路径，一般不会出现此问题；仍出现说明库里确实没有：安装 `lua-resty-core` 与 `lua-resty-lrucache`，并在 `nginx.conf` 的 `lua_package_path` 中加入它们的路径 |
 | `临时 nginx 启动失败` 且日志为空 | 候选端口 18999～18995 都被占用，或临时目录无法创建 | 释放端口后重试；`nginx -V` 查看编译参数是否正常 |
 | `[precheck] 错误日志中出现引擎错误` | 规则文件或配置文件损坏（常见于手动编辑过） | 把 `/www/server/gmwaf/rules-orig/` 里的文件复制回 `rules/`，或执行 `bash /www/server/gmwaf/deploy/precheck.sh` 查看具体错误 |
 
@@ -19,9 +19,11 @@
 bash /www/server/gmwaf/deploy/precheck.sh
 ```
 
-### 安装提示「nginx.conf 中已存在其它 access_by_lua 配置」
+### 安装提示「检测到同类产品已接入 Nginx，无法安装」
 
-同一个 Nginx 上下文只能有一个 `access` 阶段的 Lua 钩子。请先在宝塔「软件商店」里停用或卸载「Nginx防火墙」（btwaf）等同类插件，再安装 GmWaf。两套 WAF 同时运行除了冲突，也会互相拖慢请求。
+Nginx 同一作用域只能有一个 `access` 阶段的 Lua 钩子。安装开始前，脚本会读取 Nginx 的**生效配置**（主配置加全部 include 文件），发现已有别的 `access_by_lua*` 钩子就拒绝安装，提示里点名产品并列出检测到的文件、行号和指令——此时还没有写入任何文件。最常见的是「宝塔网站防火墙」（btwaf），它的钩子不写在 `nginx.conf` 里，而在 `/www/server/panel/vhost/nginx/btwaf.conf`；luawaf 等同类产品同样会被拦下。
+
+处理：先卸载该产品（宝塔面板 → 软件商店 → 已安装 → 宝塔网站防火墙 → 卸载），再重新执行安装命令。卸载后仍然提示，说明提示里列出的文件还留在 Nginx 的 include 里，按提示检查。两套 WAF 同时运行除了冲突，也会互相拖慢请求。
 
 ### 安装过程中断（网络断开、SSH 掉线）怎么办
 

@@ -13,6 +13,8 @@
 # 已有规则（可能被用户改过）与所有配置保留。面板导入后会把插件目录整体 chmod 600，权限必须由安装脚本修正。
 BASE=${GMWAF_BASE:-/www/server/gmwaf}
 PLUGIN_DIR=$(cd "$(dirname "$0")" && pwd)
+# 创建的目录和文件不继承面板进程的 umask（实测有面板是 0750），否则 Nginx worker 读不到引擎
+umask 022
 
 # 释放安装包；$1 = first（首次安装）或 upgrade
 # 没有安装包（面板"修复"/重装）时不存在升级失败的情况；释放安装包后由 install-files.sh 提供真正的回滚函数

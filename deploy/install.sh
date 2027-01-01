@@ -37,14 +37,9 @@ NGINX_V=$("$NGINX" -V 2>&1 || true)
 printf '%s\n' "$NGINX_V" | grep -cE -- '--add-module=[^ ]*(lua[-_]nginx[-_]module|ngx_lua)|openresty' >/dev/null || log "提示: 该 nginx 可能未编译 ngx_lua 模块，预检会给出明确结果"
 log "安装目录 $BASE；nginx: $NGINX；配置: $NGINX_CONF；运行用户: $WEB_USER"
 
-# 已有其它 access_by_lua（例如官方 btwaf / luawaf）时拒绝安装，避免互相覆盖
-# （先取结果再判断：pipefail 下 "… | grep -q" 可能因 SIGPIPE 被误判为无匹配）
-OTHER_LUA_HOOK=$(grep -vE '^\s*#' "$NGINX_CONF" | grep -E '^\s*(access_by_lua|access_by_lua_file|access_by_lua_block)\b' || true)
-if [ -n "$OTHER_LUA_HOOK" ]; then
-  if ! grep -qE '# >>> (gmwaf|serverwaf):begin' "$NGINX_CONF"; then
-    die "nginx.conf 中已存在其它 access_by_lua 配置（如宝塔防火墙/luawaf），同一上下文只能有一个 access 阶段 Lua 钩子，请先卸载或注释后再安装。"
-  fi
-fi
+# 安装前检测同类产品（宝塔网站防火墙 / luawaf 等已接入 Nginx 的 access 阶段 Lua 钩子，含 include 文件里的）：
+# 有则拒绝安装。同一作用域只能有一个 access 阶段 Lua 钩子，见 common.sh gmwaf_check_conflicts
+gmwaf_check_conflicts
 
 # ---------------------------------------------------------------------
 # 1. 目录 / 默认配置 / 权限
@@ -112,7 +107,9 @@ done
 find "$BASE/engine" "$BASE/deploy" -name '*.sh' -exec chmod 755 {} \;
 [ -f "$BASE/bin/gmwafd" ] && chmod 755 "$BASE/bin/gmwafd"
 [ -f "$BASE/conf/daemon.json" ] && chmod 600 "$BASE/conf/daemon.json"
-chown root:root "$BASE"
+# 安装目录本身也必须能被 worker 进入：它由安装脚本按调用方的 umask 创建（可能是 750），这里不依赖 umask
+chown root:root "$BASE"; chmod 755 "$BASE"
+[ -f "$BASE/VERSION" ] && chmod 644 "$BASE/VERSION"
 chown -R "$WEB_USER":"$WEB_USER" "$BASE/logs" "$BASE/run"
 find "$BASE/logs" "$BASE/run" -type d -exec chmod 750 {} \;
 chgrp "$WEB_USER" "$BASE/conf/secret"; chmod 640 "$BASE/conf/secret"
@@ -171,13 +168,23 @@ log "已备份 nginx.conf → $BAK"
 { ls -1t "$BASE"/backup/nginx.conf.[0-9]* 2>/dev/null || true; } | tail -n +11 | while read -r old; do rm -f "$old"; done
 
 # patch_conf <补 lua_load_resty_core off 1|0>：片段里的安装目录按实际 BASE 渲染后插入 nginx.conf
+# 生效配置里没有任何 lua_package_path 时（较老的宝塔 Nginx 模板没有这一行，库里却有），由标记区块带一行，
+# 卸载时随区块一起移除；已经有就不重复加（同一层两个 lua_package_path 会报 directive is duplicate）
+MANAGED_LUA_PATH=
+if [ -z "$(gmwaf_effective_lua_paths)" ]; then MANAGED_LUA_PATH=$(gmwaf_default_lua_path || true); fi
 patch_conf() {
-python3 - "$NGINX_CONF" "$DST_DIR/nginx-waf.conf" "$BASE" "$1" <<'PY'
+python3 - "$NGINX_CONF" "$DST_DIR/nginx-waf.conf" "$BASE" "$1" "$MANAGED_LUA_PATH" <<'PY'
 import re, sys
 conf, snippet_path, base, core_off = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+lua_path = sys.argv[5]
 snippet = open(snippet_path, encoding='utf-8').read()
 if base != '/www/server/gmwaf':
     snippet = snippet.replace('/www/server/gmwaf', base)
+if lua_path:
+    # 紧跟在 begin 标记之后
+    i = snippet.index('\n') + 1
+    snippet = snippet[:i] + ('# ngx_lua 自身要加载 resty.core，而安装时 Nginx 的生效配置里没有 lua_package_path；'
+                            '这一行由 install.sh 维护，卸载时随区块一起移除\n' + lua_path + '\n') + snippet[i:]
 if core_off == '1':
     snippet = snippet.replace('lua_shared_dict waf_cc', 'lua_load_resty_core off;\nlua_shared_dict waf_cc', 1)
 if not snippet.endswith('\n'):
@@ -190,9 +197,12 @@ if n > 1:
 src = new
 m = re.search(r'^[ \t]*lua_package_path[^;]*;[^\n]*\n', src, flags=re.M)
 if not m:
-    m = re.search(r'^http[ \t]*\{?[ \t]*\n', src, flags=re.M | re.I)
+    # http 块的开头：`http {` 一行写法，或宝塔模板的 `http` 换行后再写 `{`（不能插在两者之间）
+    m = re.search(r'^http[ \t]*\{[^\n]*\n', src, flags=re.M | re.I)
     if not m:
-        print('未找到 http 块或 lua_package_path', file=sys.stderr); sys.exit(1)
+        m = re.search(r'^http[ \t]*\n[ \t]*\{[^\n]*\n', src, flags=re.M | re.I)
+if not m:
+    print('未找到 http 块或 lua_package_path', file=sys.stderr); sys.exit(1)
 pos = m.end()
 out = src[:pos] + snippet + src[pos:]
 open(conf, 'w', encoding='utf-8').write(out)

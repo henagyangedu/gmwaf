@@ -15,6 +15,8 @@
 #           → 幂等修补 nginx.conf（nginx -t 失败自动回滚）→ 平滑重载 → 站点可用性检查 → 安装并启动守护进程 gmwafd
 # 升级与首次安装使用同一条命令；配置、规则改动、日志与数据库都会保留。卸载：bash /www/server/gmwaf/deploy/uninstall.sh
 set -u -o pipefail
+# 创建的目录和文件不继承调用方的 umask（面板网页终端、登录 shell 可能是 027），否则 Nginx worker 读不到引擎
+umask 022
 
 usage() {
   sed -n '2,/^set -u/p' "$0" | sed '$d' | sed -e 's/^# \{0,1\}//' | grep -v '^$' | head -20
@@ -114,6 +116,14 @@ else
   SRC="$WORK/gmwaf"
   [ -d "$SRC/engine" ] && [ -d "$SRC/deploy" ] || die "发布包结构不正确"
 fi
+
+# ---------------------------------------------------------------------
+# 1b. 安装前检测同类产品：生效的 Nginx 配置（含所有 include）里已有别的 access 阶段 Lua 钩子
+#     （宝塔网站防火墙 / luawaf 等）时拒绝安装。放在写入任何文件之前，被拒绝的机器上不留痕迹
+# ---------------------------------------------------------------------
+. "$SRC/deploy/common.sh"
+detect_nginx
+gmwaf_check_conflicts
 
 # ---------------------------------------------------------------------
 # 2. 释放文件到安装目录（升级时保留配置与已有规则；逻辑与宝塔插件共用 deploy/install-files.sh）

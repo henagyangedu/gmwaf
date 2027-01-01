@@ -15,11 +15,13 @@ GmWaf（感梦nginx防火墙）提供三种安装方式，任选其一。**升�
 - **宝塔面板**：可选，7.x ～ 12.x 均可。有面板时自动安装面板插件，控制台在面板里打开；没有面板时只安装引擎与守护进程（见[常见问题](faq.md#没有宝塔面板能用吗)）。
 - **依赖命令**：`curl` 或 `wget`、`sha256sum`、`tar`、`python3`（系统自带）。
 - **资源**：磁盘约 60 MB；引擎使用约 70 MB Nginx 共享内存；使用地区功能时每个 Nginx worker 另加载约 11 MB 的 IP 库。
-- **互斥**：不能与其它占用 Nginx `access` 阶段 Lua 钩子的防火墙同时启用（宝塔「Nginx防火墙」、luawaf 等），安装脚本检测到后会拒绝安装并提示。
+- **互斥**：不能与其它占用 Nginx `access` 阶段 Lua 钩子的防火墙同时启用（宝塔网站防火墙、luawaf 等）。安装脚本在写入任何文件之前检查 Nginx 的生效配置（含 include 文件），检测到后拒绝安装并列出冲突的文件与行号。
 
 ## 安装脚本做了什么
 
 三种方式最终都执行同一套流程，每一步失败都会中止并恢复原状：
+
+安装开始前先做一次检测：读取 Nginx 的生效配置（主配置加全部 include 文件），已有同类产品（其它 `access` 阶段 Lua 钩子）时直接拒绝安装，不写入任何文件。通过后依次：
 
 1. 把引擎、规则、部署脚本、守护进程释放到 `/www/server/gmwaf`（已存在的配置、日志、数据库不动）。
 2. 首次安装写入默认配置：**观察模式**、防御等级 2，并把本机回环地址和各网卡地址加入 IP 白名单（面板、计划任务、本机脚本发出的请求不受防火墙影响）。
@@ -41,7 +43,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 脚本会从 Gitee 下载发布包（失败时自动切换 GitHub），用 `SHA256SUMS` 校验后安装。正常输出如下（节选）：
 
 ```text
-[gmwaf] 已下载 gmwaf 1.4.2（linux/amd64），SHA256 校验通过
+[gmwaf] 已下载 gmwaf 1.4.3（linux/amd64），SHA256 校验通过
 [gmwaf] 文件已安装到 /www/server/gmwaf（first，linux/amd64）
 [gmwaf] 写入默认配置 conf/global.json
   已加入白名单的本机地址: 10.0.0.12
@@ -54,7 +56,7 @@ nginx.conf 已修补（标记块位于第 29 行附近）
 [gmwaf] gmwafd 已启动（active），监听 127.0.0.1:6886
 [gmwaf] 宝塔面板插件已安装：软件商店 → 已安装 → 感梦nginx防火墙（已打开的面板页面请刷新一次）
 
-[gmwaf] GmWaf 感梦nginx防火墙 1.4.2 安装完成（linux/amd64，first）
+[gmwaf] GmWaf 感梦nginx防火墙 1.4.3 安装完成（linux/amd64，first）
       安装目录 /www/server/gmwaf    配置 /www/server/gmwaf/conf    日志 /www/server/gmwaf/logs/events/    状态 /www/server/gmwaf/run/runtime.json
       服务名 gmwafd（systemctl status gmwafd）
       当前为观察模式：命中规则的请求只记录到攻击日志，不拦截（手动加入黑名单的 IP 仍会拦截）
@@ -64,7 +66,7 @@ nginx.conf 已修补（标记块位于第 29 行附近）
 
 ```bash
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --no-plugin     # 不安装宝塔面板插件
-curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --version 1.4.2 # 安装指定版本（默认最新）
+curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --version 1.4.3 # 安装指定版本（默认最新）
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --mirror https://内网镜像/gmwaf   # 指定下载源
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --base /opt/gmwaf           # 指定安装目录
 ```
@@ -94,7 +96,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --b
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing        # 应显示 OK
-tar -xzf gmwaf-1.4.2-linux-amd64.tar.gz
+tar -xzf gmwaf-1.4.3-linux-amd64.tar.gz
 cd gmwaf
 bash install.sh
 ```

@@ -17,6 +17,8 @@ gmwaf_install_tree() {
   local src=$1 mode=$2 arch=${3:-} f bin d
   case "$(uname -m)" in x86_64|amd64) arch=${arch:-amd64} ;; aarch64|arm64) arch=${arch:-arm64} ;; *) arch=${arch:-$(uname -m)} ;; esac
   mkdir -p "$BASE"/bin "$BASE/data" "$BASE/conf" "$BASE/logs/events" "$BASE/run" "$BASE/backup"
+  # 安装目录本身要能被 Nginx worker（www）进入；之前一次安装若是在 umask 027 / 077 下执行的，这里会是 750 / 700
+  chmod 755 "$BASE"
   if [ "$mode" != "first" ] && [ -d "$BASE/engine" ]; then
     rm -rf "$BASE/backup/prev"; mkdir -p "$BASE/backup/prev"
     cp -a "$BASE/engine" "$BASE/deploy" "$BASE/rules" "$BASE/backup/prev/"
@@ -49,7 +51,7 @@ gmwaf_install_tree() {
   # 面板插件目录是发布包的原样副本：整个替换，旧版本带哈希名的静态资源不会越积越多
   if [ -d "$src/plugin" ]; then rm -rf "$BASE/plugin"; mkdir -p "$BASE/plugin"; cp -a "$src/plugin/." "$BASE/plugin/"; fi
   # 版本号文件随包安装，方便在服务器上直接查看已装版本（插件包的 payload/ 里没有则跳过）
-  [ -f "$src/VERSION" ] && cp -f "$src/VERSION" "$BASE/VERSION"
+  [ -f "$src/VERSION" ] && cp -f "$src/VERSION" "$BASE/VERSION" && chmod 644 "$BASE/VERSION"
   for d in engine deploy rules rules-orig bin plugin; do
     [ -d "$BASE/$d" ] || continue
     chown -R root:root "$BASE/$d" 2>/dev/null || true

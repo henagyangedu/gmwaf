@@ -1,7 +1,7 @@
 # GmWaf · 感梦nginx防火墙
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.4.2-green.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.4.3-green.svg)](VERSION)
 
 **自研的 Nginx-Lua 网站防火墙（WAF）**：直接运行在现有 Nginx 的 `access` 阶段，不重编译 Nginx、不改站点配置、随时可卸载回滚。可作为宝塔面板插件使用，也可以在任意带 `ngx_lua` 的 Nginx / OpenResty 上一键安装。
 
@@ -57,7 +57,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf gmwaf-1.4.2-linux-amd64.tar.gz && cd gmwaf && bash install.sh
+tar -xzf gmwaf-1.4.3-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 
 ### 安装后
@@ -129,7 +129,7 @@ luajit tests/run.lua "$PWD"      # 仓库里没有 IP 库（data/ip2region_v4.xd
 
 ## 已知限制
 
-- 同一 Nginx 只能有一个 `access` 阶段的 Lua 钩子，与宝塔官方「Nginx防火墙」等互斥。
+- 同一 Nginx 只能有一个 `access` 阶段的 Lua 钩子，与宝塔网站防火墙、luawaf 等互斥；安装脚本会检测并拒绝安装。
 - 控制台目前需要配合宝塔面板使用；独立控制台与转发网关模式在开发计划中。
 - 归属地库仅支持 IPv4。
 - 暂不包含规则云端更新、多服务器统一管理（攻击通知为 Pro 功能，已支持）。

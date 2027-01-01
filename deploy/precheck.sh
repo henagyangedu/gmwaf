@@ -12,6 +12,8 @@ detect_nginx
 T=$(mktemp -d /tmp/gmwaf-precheck.XXXXXX)
 mkdir -p "$T"/{logs,conf,body,events,run}
 chmod 755 "$T"; chown "$WEB_USER":"$WEB_USER" "$T/events" "$T/run"; chmod 750 "$T/events" "$T/run"
+# worker 要读临时配置目录（引擎配置）和站点目录，不依赖调用方的 umask
+chmod 755 "$T/logs" "$T/conf" "$T/body"
 echo '<!doctype html><html><body><h1>ok</h1></body></html>' > "$T/body/index.html"
 echo 'body{color:#333}' > "$T/body/style.css"
 
@@ -25,8 +27,9 @@ MT=""
 if [ -f /www/server/nginx/conf/mime.types ]; then MT=/www/server/nginx/conf/mime.types
 elif [ -f "$(dirname "$NGINX_CONF")/mime.types" ]; then MT=$(dirname "$NGINX_CONF")/mime.types
 else MT=$(find /etc/nginx /usr/local/nginx/conf /usr/share/nginx -name mime.types 2>/dev/null | head -1 || true); fi
-# 临时实例沿用主配置的 Lua 搜索路径：ngx_lua 0.10.16 起 resty.core 是硬依赖，没有这行临时实例会直接启动失败
-LUA_PATHS=$(grep -hE '^[[:space:]]*lua_package_(path|cpath)[[:space:]]' "$NGINX_CONF" 2>/dev/null || true)
+# 临时实例沿用生效配置的 Lua 搜索路径（可能写在主配置，也可能在面板插件放进 vhost 目录的 include 里）：
+# ngx_lua 0.10.16 起 resty.core 是硬依赖，没有这行临时实例会直接启动失败；生效配置里没有就用默认库目录
+LUA_PATHS=$(gmwaf_lua_path_lines)
 
 # write_conf <补 lua_load_resty_core off 1|0>：片段按实际安装目录渲染后缩进放入 http 块
 write_conf() {

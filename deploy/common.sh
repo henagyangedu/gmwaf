@@ -11,6 +11,11 @@ GMWAF_BASE=${GMWAF_BASE:-/www/server/gmwaf}
 # 宝塔面板的站点配置目录；不存在（非宝塔环境）时站点基线检查与站点自动发现不生效
 PANEL_VHOST_DIR=/www/server/panel/vhost/nginx
 
+# 本脚本创建的目录和文件不继承调用方的 umask：Nginx worker（www）必须能读安装目录和引擎文件。
+# Ubuntu 21.04 起 /etc/profile 是 umask 027，面板进程也可能是 0750，那样 mkdir 出来的 /www/server/gmwaf 是 750，
+# 预检报 Permission denied（预检被跳过时，重载后线上会全站 503）。需要保密的文件各自显式 chmod 600 / 640。
+umask 022
+
 log() { echo -e "[gmwaf] $*"; }
 die() { echo -e "[gmwaf] 错误: $*" >&2; exit 1; }
 
@@ -63,6 +68,118 @@ reload_nginx() {
     kill -HUP "$master" 2>/dev/null || true
   fi
   log "nginx 已平滑重载"
+}
+
+# ---------------------------------------------------------------------------------------------
+# Nginx 生效配置（nginx -T：主配置 + 展开所有 include）
+#
+# 面板插件常把自己的 Lua 配置放进 include 文件（宝塔网站防火墙：/www/server/panel/vhost/nginx/btwaf.conf），
+# 只看主配置会漏掉。环境变量 GMWAF_CONF_DUMP 指向一个文件时直接使用它（测试用）。
+# ---------------------------------------------------------------------------------------------
+GMWAF_EFFECTIVE_CONF=
+gmwaf_conf_dump() {
+  local out out2 rc=0
+  if [ -n "${GMWAF_CONF_DUMP:-}" ]; then cat "$GMWAF_CONF_DUMP"; return 0; fi
+  if [ -z "$GMWAF_EFFECTIVE_CONF" ]; then
+    out=$("$NGINX" -T -c "$NGINX_CONF" 2>/dev/null) || rc=1
+    if [ "$rc" -ne 0 ]; then
+      # 指定的配置文件不能完整展开（例如测试沙箱里相对路径 include 解析不了的副本）时，退回 Nginx 自己的默认配置
+      out2=$("$NGINX" -T 2>/dev/null) && out=$out2 || true
+    fi
+    GMWAF_EFFECTIVE_CONF=$out
+  fi
+  printf '%s\n' "$GMWAF_EFFECTIVE_CONF"
+}
+
+# 跳过 GmWaf 自己的标记区块（含 1.0 的 serverwaf 标记）与注释后逐行输出剩余的指令
+gmwaf_conf_directives() {
+  gmwaf_conf_dump | awk '
+    /^# configuration file .*:$/ { f = $0; sub(/^# configuration file /, "", f); sub(/:$/, "", f); n = 0; next }
+    { n++; l = $0 }
+    l ~ /^[ \t]*# >>> (gmwaf|serverwaf):begin/ { inblk = 1; next }
+    l ~ /^[ \t]*# <<< (gmwaf|serverwaf):end/   { inblk = 0; next }
+    inblk { next }
+    { sub(/#.*/, "", l) }
+    l ~ /^[ \t]*[^ \t#]/ { sub(/^[ \t]+/, "", l); print f "\t" n "\t" l }'
+}
+
+# 生效配置里不属于 GmWaf 的 access 阶段 Lua 钩子：每行 "文件<TAB>行号<TAB>指令"
+# （同一行里先出现 { 或 ; 再写钩子的写法也要认出来）
+gmwaf_other_access_hooks() {
+  gmwaf_conf_directives | awk -F'\t' '$3 ~ /(^|[;{])[ \t]*access_by_lua(_file|_block)?[ \t{;]/'
+}
+
+# 按钩子所在的文件或目标路径认出同类产品；认不出就是通用的 Lua 插件
+gmwaf_waf_name() {
+  case "$1 $2" in
+    *btwaf*)  echo "宝塔网站防火墙（btwaf）" ;;
+    *luawaf*) echo "luawaf（Nginx 免费防火墙）" ;;
+    *)        echo "其它占用 Nginx access 阶段的 Lua 插件" ;;
+  esac
+}
+
+# 安装前检测同类产品：生效配置里已有别的 access 阶段 Lua 钩子时拒绝安装并退出 1。
+# Nginx 同一作用域只能有一个 access 阶段的 Lua 钩子：同一层再挂一个 nginx -t 直接报 directive is duplicate，
+# 挂在别的层（如某个 location）则两套规则互相覆盖、防护出现缺口，所以两种情况都不能装。
+# 同类产品的文件还在、但没有接入 Nginx 时只提示，不阻止安装。
+gmwaf_check_conflicts() {
+  local hooks f n d name names="" list="" count=0
+  [ -n "$NGINX" ] && [ -x "$NGINX" ] && [ -f "$NGINX_CONF" ] || return 0
+  hooks=$(gmwaf_other_access_hooks | awk -F'\t' '{ k = $1 "\t" $3; if (k in seen) next; seen[k] = 1; print }')
+  if [ -n "$hooks" ]; then
+    while IFS=$'\t' read -r f n d; do
+      name=$(gmwaf_waf_name "$f" "$d")
+      case ";$names;" in *";$name;"*) ;; *) names="${names:+$names、}$name" ;; esac
+      count=$((count + 1))
+      if [ "$count" -le 8 ]; then list="$list
+          $f:$n:  $d"; fi
+    done <<EOF
+$hooks
+EOF
+    echo -e "[gmwaf] 错误: 检测到同类产品已接入 Nginx，无法安装：$names" >&2
+    echo "          Nginx 同一作用域只能有一个 access 阶段的 Lua 钩子，两者会互相覆盖，不能同时运行。" >&2
+    case "$names" in
+      *宝塔网站防火墙*) echo "          请先卸载它：宝塔面板 → 软件商店 → 已安装 → 宝塔网站防火墙 → 卸载，然后重新执行本安装命令。" >&2 ;;
+      *)                echo "          请先停用或卸载它，然后重新执行本安装命令。" >&2 ;;
+    esac
+    echo "          检测到的配置：$list" >&2
+    if [ "$count" -gt 8 ]; then echo "          ……共 $count 处" >&2; fi
+    echo "          （卸载后仍然提示：上面列出的文件还在 Nginx 的 include 里，请检查后重试）" >&2
+    exit 1
+  fi
+  if [ -f /www/server/btwaf/waf.lua ] || [ -f /www/server/panel/plugin/btwaf/info.json ]; then
+    log "提示: 检测到 宝塔网站防火墙（btwaf）的安装文件，它当前没有接入 Nginx，不冲突；GmWaf 运行期间请不要再启用它"
+  elif [ -d /www/server/panel/plugin/luawaf ]; then
+    log "提示: 检测到 luawaf 的安装文件，它当前没有接入 Nginx，不冲突；GmWaf 运行期间请不要再启用它"
+  fi
+  return 0
+}
+
+# 生效配置里的 lua_package_path / lua_package_cpath 指令（GmWaf 自己区块里的不算）
+gmwaf_effective_lua_paths() {
+  gmwaf_conf_directives | awk -F'\t' '$3 ~ /^lua_package_(path|cpath)[ \t]/ { print $3 }'
+}
+
+# 生效配置里没有任何 lua_package_path 时用这一行：ngx_lua 0.10.16 起自己就要加载 resty.core，没有搜索路径 Nginx 起不来。
+# 在常见库里目录中找 resty/core.lua，找到返回 0；找不到返回 1（由预检 / nginx -t 给出明确报错）
+gmwaf_default_lua_path() {
+  local v pfx d
+  v=$("$NGINX" -V 2>&1 || true)
+  pfx=$(printf '%s\n' "$v" | grep -oE -- '--prefix=[^ ]+' | head -1 | cut -d= -f2- || true)
+  for d in "${pfx:+$pfx/lib/lua}" /usr/local/openresty/lualib /usr/share/lua/5.1 /usr/local/share/lua/5.1 /usr/lib/lua/5.1 /usr/local/lib/lua; do
+    [ -n "$d" ] && [ -f "$d/resty/core.lua" ] || continue
+    printf 'lua_package_path "%s/?.lua;;";' "$d"
+    return 0
+  done
+  return 1
+}
+
+# 临时实例（预检）用的 Lua 搜索路径：沿用生效配置里的；生效配置里没有就用默认库目录
+gmwaf_lua_path_lines() {
+  local p
+  p=$(gmwaf_effective_lua_paths)
+  [ -n "$p" ] || p=$(gmwaf_default_lua_path || true)
+  printf '%s' "$p"
 }
 
 # 当前机器架构（amd64 / arm64），用于选择守护进程二进制
