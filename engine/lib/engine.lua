@@ -1,11 +1,14 @@
 -- gmwaf :: engine.lua  检测主流水线（在 access 阶段执行）
 --
--- 顺序：总开关 → 站点识别(按 host) → 客户端 IP → IP 白名单 → 临时封禁 → 人机验证端点 → IP 黑名单
+-- 顺序：总开关 → 站点识别(按 host) → 客户端 IP → IP 白名单 → 停机维护 → 临时封禁 → 人机验证端点 → IP 黑名单
 --       → 请求方法 → URL 白名单 → 敏感路径 → URI/参数/Cookie/请求体规则 → 扫描器 UA → 自定义规则
 --       → 地区限制 → 开放时间 → CC 防御（含人机验证）
 --
--- 观察模式（global.mode = 'observe'）：规则命中、地区限制、开放时间、CC 防御都只记录不拦截；
--- IP 黑名单与请求方法过滤属于管理员明确指定的拒绝项，仍然生效。
+-- 运行模式（每个请求按站点生效的模式处理）：全局 mode = observe | block；站点可用 mode 单独覆盖为
+-- block 拦截 / observe 观察 / maintain 停机维护，未设置时跟随全局。
+-- 观察模式：规则命中、地区限制、开放时间、CC 防御都只记录不拦截；IP 黑名单与请求方法过滤属于管理员明确指定的拒绝项，仍然生效。
+-- 停机维护：除 IP 白名单、维护放行 IP 与证书验证目录外的所有请求都返回维护页（503）；它是管理员明确指定的动作，
+--          全局处于观察模式时同样生效；不写攻击日志，只计数。
 --
 -- 处置方式（三层模型，global.actions 按项目配置）：
 --   拒绝（reject）：请求被拒绝，返回说明页面（阻断页 / 品牌页 / 非开放时间提示页），事件 action = block
@@ -33,7 +36,7 @@ local s_lower, s_match, s_sub = string.lower, string.match, string.sub
 local ngx_re_match = ngx.re.match
 local ngx_re_find = ngx.re.find
 
-local VERSION = '1.4.3'
+local VERSION = '1.5.0'
 M.VERSION = VERSION
 
 -- 地区限制钩子（由 region 模块通过 set_region 替换；默认恒为允许）
@@ -111,9 +114,26 @@ local function rule_text_of(rule)
     return t
 end
 
+-- 站点在本请求中的运行模式：站点单独设置的优先，否则全局（单元测试里手工构造的站点没有 mode_effective）。
+-- 停机维护设置了截止时间且已到点的，按全局模式处理（引擎配置在加载时算好的 mode_effective 不感知时间）
+local function site_mode(cfg, site, now)
+    local m = site and site.mode_effective
+    if m == nil then m = cfg.global.mode end
+    if m == 'maintain' then
+        local until_ts = site.maintain_until or 0
+        if until_ts ~= 0 and now >= until_ts then m = cfg.global.mode end
+    end
+    return m
+end
+
+-- 站点是否处于观察模式
+local function observe_mode(cfg, site, now)
+    return site_mode(cfg, site, now) == 'observe'
+end
+
 -- 规则命中后的处理：观察或拦截（含自动封禁）。返回 true 表示请求已被拦截
 local function handle_hit(cfg, site, ctx, kind, rule, matched, scope, param)
-    local observe = (cfg.global.mode == 'observe') or (rule and rule.action == 'observe')
+    local observe = observe_mode(cfg, site, ctx.now) or (rule and rule.action == 'observe')
     local text = rule_text_of(rule)
     if observe then
         events.stat_incr('observe')
@@ -191,6 +211,7 @@ local function run(cfg)
     end
     ctx.ip = ip_addr
     local now = ngx.now()
+    ctx.now = now
 
     -- IP 白名单：完全放行（携带测试密钥头的请求除外，供 gmwafd 模拟攻击）
     local force_check = cfg.secret ~= '' and ngx_var.http_x_gmwaf_test == cfg.secret
@@ -198,6 +219,21 @@ local function run(cfg)
     if not force_check and (ip.match(cfg.white_m, ip_num, ip_bin, now) or (site.white_m.count > 0 and ip.match(site.white_m, ip_num, ip_bin, now))) then
         events.stat_incr('whitelisted')
         return nil
+    end
+
+    -- 本请求的运行模式：观察（规则、地区、开放时间、CC 只记录）或停机维护
+    local observe = observe_mode(cfg, site, now)
+
+    -- 停机维护：白名单与全局「维护放行 IP」之外的请求一律返回维护页（503）；证书验证目录放行，避免维护期间证书续签失败。
+    -- 截止时间到点后 site_mode 已回落为全局模式，不再进入本分支
+    if site_mode(cfg, site, now) == 'maintain' then
+        local until_ts = site.maintain_until or 0
+        local em = cfg.maintain_exempt_m
+        if not ((em and em.count > 0 and ip.match(em, ip_num, ip_bin, now)) or s_match(uri_raw, '^/%.well%-known/acme%-challenge/')) then
+            events.stat_incr('maintain')
+            ctx.exit_res = action.maintain_page(cfg, site, ctx, floor(now), until_ts)
+            return ctx.exit_res
+        end
     end
 
     -- 临时封禁（自动封禁 / CC 封禁 / 手动封禁）：默认拒绝并说明原因，可选阻断
@@ -351,7 +387,7 @@ local function run(cfg)
         if not allow then
             local whitelist = region_cfg.mode == 'allow'
             local rule_text = (label ~= nil and label ~= '') and label or (whitelist and '不在允许名单' or '地区限制')
-            if g.mode == 'observe' then
+            if observe then
                 -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
                 events.stat_incr('observe')
                 events.stat_incr('cat:region')
@@ -380,7 +416,7 @@ local function run(cfg)
     -- 8b) 开放时间（站点跟随全局计划或单独设置；例外 IP 只跳过本项检查，其余检查照常进行）
     local plan = site.plan
     if plan and plan.enabled and not schedule.is_open(plan, now) and not schedule.is_exempt(plan, ip_num, ip_bin, now) then
-        if g.mode == 'observe' then
+        if observe then
             -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
             events.stat_incr('observe')
             events.stat_incr('cat:schedule')
@@ -413,7 +449,7 @@ local function run(cfg)
             local over = cc.cc_hit(ip_addr, site.name, c.cycle, c.threshold)
             if over then
             local rule_text = 'cc ' .. c.cycle .. 's/' .. c.threshold
-            if g.mode == 'observe' then
+            if observe then
                 -- 观察模式：只计数记录，不封禁、不拦截、不下发人机验证（事件每个 IP 每分钟最多一条）
                 events.stat_incr('observe')
                 events.stat_incr('cat:cc')

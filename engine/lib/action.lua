@@ -14,7 +14,7 @@ local TYPE_NAMES = {
     lfi = '路径穿越/文件包含', scanner = '扫描器/恶意客户端', upload = '恶意文件上传',
     custom = '自定义规则', cc = 'CC攻击防护', ip_black = 'IP黑名单', method = '不允许的请求方法',
     region = '地区访问限制', ban = 'IP已被临时封禁', auto = '攻击次数过多，IP已自动封禁', manual = 'IP已被封禁',
-    challenge = '人机验证', captcha = '人机验证', engine_error = '引擎内部错误', schedule = '非开放时间',
+    challenge = '人机验证', captcha = '人机验证', engine_error = '引擎内部错误', schedule = '非开放时间', maintain = '停机维护',
 }
 M.TYPE_NAMES = TYPE_NAMES
 
@@ -208,6 +208,72 @@ function M.schedule_page(cfg, site, plan, ctx, now)
         if wait < 1 then wait = 1 elseif wait > 31536000 then wait = 31536000 end
         ngx.header['Retry-After'] = tostring(wait)
     end
+    ngx.say(html)
+    return EXIT(ngx.HTTP_OK)
+end
+
+-- ---------------------------------------------------------------------
+-- 停机维护页（503 + Retry-After）：站点运行模式为「停机维护」时返回给除放行 IP 外的所有访客。
+-- 文案来自 global.maintain.notice；自定义 HTML（Pro）与默认页使用同一组占位符：
+-- {TITLE} {SUBTITLE} {CONTACT} {HOST} {IP} {URI} {TIME} {NEXT}（预计恢复时间，未设置截止时间时为"恢复时间待定"）
+-- ---------------------------------------------------------------------
+local MAINTAIN_DEFAULTS = { title = '系统停机维护中', subtitle = '系统正在停机维护，暂时无法访问，请稍后再试。' }
+local MAINTAIN_TPL = [[<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{TITLE} - {HOST}</title>
+<style>*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#f6f8fb 0%,#eef2f8 100%);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#303133}
+.card{width:100%;max-width:520px;margin:24px 16px;background:#fff;border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.06);padding:36px 32px;text-align:center;border-top:4px solid #e6a23c}
+.gear{width:52px;height:52px;border-radius:50%;background:#e6a23c;margin:0 auto 16px;display:flex;align-items:center;justify-content:center}
+.gear svg{width:26px;height:26px}
+h1{font-size:22px;margin:0 0 10px;word-break:break-word}
+.sub{color:#606266;font-size:14px;line-height:1.7;margin:0 0 22px;word-break:break-word}
+.info{margin:0;padding:14px 18px;background:#f7f8fa;border-radius:10px;text-align:left;font-size:13px;line-height:1.9;color:#606266;word-break:break-all}
+.info b{color:#909399;font-weight:400;display:inline-block;min-width:70px}
+.contact{color:#606266;font-size:14px;line-height:1.7;margin:18px 0 0;word-break:break-word}
+.foot{margin-top:22px;text-align:center;color:#909399;font-size:13px;word-break:break-word}
+.foot small{display:block;color:#c0c4cc;font-size:12px}
+</style></head><body><div class="card">
+<div class="gear"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></div>
+<h1>{TITLE}</h1><p class="sub">{SUBTITLE}</p>
+<div class="info"><div><b>预计恢复</b>{NEXT}</div><div><b>当前时间</b>{TIME}</div><div><b>您的 IP</b>{IP}</div></div>
+]] .. '\1CONTACT\2' .. [[
+<div class="foot">{HOST}<small>由 感梦nginx防火墙 提供防护</small></div>
+</div></body></html>]]
+
+-- cfg / site：引擎配置与站点；until_ts：维护截止时间（Unix 秒），0 = 未设置；now：当前 Unix 时间戳
+function M.maintain_page(cfg, site, ctx, now, until_ts)
+    local g = (cfg and cfg.global) or {}
+    local mt = type(g.maintain) == 'table' and g.maintain or {}
+    local notice = type(mt.notice) == 'table' and mt.notice or {}
+    local tz = (type(g.plan) == 'table' and g.plan.tz) or 480
+    local contact = util.trim(notice.contact or '')
+    local next_text = '恢复时间待定'
+    if until_ts and until_ts > 0 then next_text = schedule.fmt(until_ts, tz) end
+    local v = {
+        IP = ctx.ip or '-', HOST = ctx.host or '', URI = util.truncate(ctx.uri_raw, 300),
+        TIME = schedule.fmt(now, tz), SITE = (site and site.name) or '',
+        TITLE = (notice.title ~= nil and notice.title ~= '') and notice.title or MAINTAIN_DEFAULTS.title,
+        SUBTITLE = (notice.subtitle ~= nil and notice.subtitle ~= '') and notice.subtitle or MAINTAIN_DEFAULTS.subtitle,
+        CONTACT = contact, NEXT = next_text,
+    }
+    local html
+    if notice.html ~= nil and notice.html ~= '' then
+        html = render(notice.html, v)
+    else
+        html = render(MAINTAIN_TPL, v)
+        local part = contact ~= '' and ('<p class="contact">' .. util.html_escape(contact) .. '</p>') or ''
+        html = html:gsub('\1(%u+)\2', function() return part end)
+    end
+    ngx.status = 503
+    ngx.header.content_type = 'text/html; charset=utf-8'
+    ngx.header['Cache-Control'] = 'no-store'
+    -- Retry-After：有截止时间按剩余秒数；没有时给 10 分钟，让搜索引擎稍后重试而不是当作永久失效
+    local wait = 600
+    if until_ts and until_ts > 0 then
+        wait = until_ts - now
+        if wait < 1 then wait = 1 elseif wait > 31536000 then wait = 31536000 end
+    end
+    ngx.header['Retry-After'] = tostring(wait)
     ngx.say(html)
     return EXIT(ngx.HTTP_OK)
 end

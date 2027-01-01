@@ -64,10 +64,14 @@ local G_DEFAULTS = {
     actions = { rule = 'reject', method = 'reject', cc = 'reject', ban = 'reject', region = 'block', schedule = 'reject' },
     -- 开放时间计划（结构见 schedule.lua）；默认关闭
     schedule = { enabled = false, tz_offset = 480 },
+    -- 停机维护（站点运行模式 = maintain 时生效）：维护页文案与维护期间仍可访问的放行 IP
+    maintain = { notice = { title = '', subtitle = '', contact = '', html = '' }, exempt = {} },
 }
 
 local S_DEFAULTS = {
     enabled = true, defense_level = 0, -- 0 表示跟随全局
+    -- 运行模式：'' 跟随全局 | block 拦截模式 | observe 观察模式 | maintain 停机维护（本站单独设置）
+    mode = '', maintain_until = 0, -- 停机维护截止时间（Unix 秒），0 = 一直维护到手动切换
     schedule_mode = 'global', -- global 跟随全局 / custom 本站单独设置 / off 不限制
     rules = { sensitive = true, sqli = true, xss = true, rce = true, lfi = true, scanner = true, upload = true },
     cc = {}, auto_ban = {}, region = { enabled = false, mode = 'deny', areas = {} },
@@ -221,6 +225,18 @@ local function load_all()
     if #g.plan.exempt_m.bad > 0 then
         errors[#errors + 1] = 'global.json: 开放时间的例外 IP 存在无法解析的条目'
     end
+    -- 停机维护：维护页文案（缺省留空，渲染时用默认文案）与放行 IP。文案复制到新表，避免与默认值共用引用
+    local mt_in = type(g.maintain) == 'table' and g.maintain or {}
+    local nt_in = type(mt_in.notice) == 'table' and mt_in.notice or {}
+    local notice = {}
+    for _, k in ipairs({ 'title', 'subtitle', 'contact', 'html' }) do
+        notice[k] = type(nt_in[k]) == 'string' and nt_in[k] or ''
+    end
+    local exempt = type(mt_in.exempt) == 'table' and mt_in.exempt or {}
+    g.maintain = { notice = notice, exempt = exempt, exempt_m = ip.build_matcher(exempt) }
+    if #g.maintain.exempt_m.bad > 0 then
+        errors[#errors + 1] = 'global.json: 停机维护的放行 IP 存在无法解析的条目'
+    end
 
     -- 3. 站点
     local s_in = raw['sites.json']
@@ -238,6 +254,11 @@ local function load_all()
             end
             site.name = s.name
             site.defense_level = clamp_num(site.defense_level, 0, 3, 0)
+            -- 运行模式：只接受 block / observe / maintain，其余视为跟随全局；生效模式 = 本站设置，否则全局
+            if site.mode ~= 'block' and site.mode ~= 'observe' and site.mode ~= 'maintain' then site.mode = '' end
+            site.mode_effective = (site.mode ~= '' and site.mode) or g.mode
+            site.maintain_until = tonumber(site.maintain_until) or 0
+            if site.maintain_until < 0 then site.maintain_until = 0 end
             -- 站点级阻断页类型（空 = 跟随全局）与品牌阻断页字段
             if site.block_type ~= 'html' and site.block_type ~= 'redirect' and site.block_type ~= 'close' and site.block_type ~= 'brand' then site.block_type = '' end
             site.brand = norm_brand(site.brand)
@@ -359,6 +380,7 @@ local function load_all()
         global = g, sites = sites, hosts = hosts, unknown_site = nil, secret = secret,
         black_m = black_m, white_m = white_m, trusted_m = trusted_m,
         url_wl = gwl, categories = categories, cat_order = cat_names, custom_all = custom_all, groups = groups,
+        maintain_exempt_m = g.maintain.exempt_m,
         static_ext = to_set(g.inspect.skip_static_ext), bypass_hosts = to_set(g.bypass_hosts),
         param_wl = to_set(g.param_whitelist), calendar = calendar,
         errors = errors, invalid = invalid,
@@ -370,6 +392,7 @@ local function load_all()
     u.name = '*'; u.enabled = true; u.defense_level = 0; u.host_list = {}
     u.cc = merge(g.cc, {}); u.auto_ban = merge(g.auto_ban, {})
     u.schedule_mode = 'global'; u.plan = g.plan.enabled and g.plan or nil
+    u.mode = ''; u.mode_effective = g.mode; u.maintain_until = 0
     u.white_m = ip.build_matcher({}); u.black_m = ip.build_matcher({}); u.url_wl = {}; u.param_wl = {}; u.custom = custom_all
     cfg.unknown_site = u
     return cfg

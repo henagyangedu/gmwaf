@@ -252,6 +252,56 @@ local ok, err = pcall(function()
             cfg = config.force_reload()
             eq(cfg.global.block.type, json.decode(orig).block.type, 'global block type restored')
         end
+        -- 运行模式与停机维护：站点 mode 只接受 block / observe / maintain，其余回到跟随全局；全局 maintain 的文案与放行 IP 规范化
+        do
+            local doc_m = json.decode(orig)
+            doc_m.mode = 'observe'
+            doc_m.maintain = { notice = { title = '维护标题', subtitle = 7, extra = 'x' }, exempt = { { ip = '10.0.0.0/8', note = 'office' }, { ip = 'not-an-ip' } } }
+            local m1 = io.open(path, 'wb')
+            m1:write(json.encode(doc_m))
+            m1:close()
+            local m2 = io.open(sites_path, 'wb')
+            m2:write(json.encode({ version = 1, sites = {
+                { name = 'mode-a.test', mode = 'maintain', maintain_until = '1700000000' },
+                { name = 'mode-b.test', mode = 'observe' },
+                { name = 'mode-c.test', mode = 'bogus' },
+                { name = 'mode-d.test', mode = 'block', maintain_until = -5 },
+            } }))
+            m2:close()
+            bump('mode')
+            local cm = config.force_reload()
+            eq(cm ~= nil and cm.global.mode or nil, 'observe', 'global observe mode')
+            eq(cm ~= nil and cm.global.maintain.notice.title or nil, '维护标题', 'maintain notice title')
+            eq(cm ~= nil and cm.global.maintain.notice.subtitle or nil, '', 'maintain non-string field becomes empty')
+            eq(cm ~= nil and cm.global.maintain.notice.extra or nil, nil, 'maintain unknown notice field dropped')
+            eq(cm ~= nil and cm.global.maintain.exempt_m.count or nil, 1, 'maintain exempt entries parsed')
+            local bad_maintain = false
+            for _, e in ipairs(cm and cm.errors or {}) do if e:find('停机维护的放行 IP', 1, true) then bad_maintain = true end end
+            eq(bad_maintain, true, 'maintain unparsable exempt ip reported as config error')
+            local by = {}
+            for _, s in ipairs(cm and cm.sites or {}) do by[s.name] = s end
+            eq(by['mode-a.test'] and by['mode-a.test'].mode or nil, 'maintain', 'site mode maintain kept')
+            eq(by['mode-a.test'] and by['mode-a.test'].mode_effective or nil, 'maintain', 'maintain site effective mode maintain')
+            eq(by['mode-a.test'] and by['mode-a.test'].maintain_until or nil, 1700000000, 'maintain_until parsed from string')
+            eq(by['mode-b.test'] and by['mode-b.test'].mode_effective or nil, 'observe', 'observe site effective mode observe')
+            eq(by['mode-c.test'] and by['mode-c.test'].mode or nil, '', 'unknown site mode resets to follow global')
+            eq(by['mode-c.test'] and by['mode-c.test'].mode_effective or nil, 'observe', 'site without mode follows global (observe)')
+            eq(by['mode-d.test'] and by['mode-d.test'].maintain_until or nil, 0, 'negative maintain_until clamped to 0')
+            eq(by['mode-d.test'] and by['mode-d.test'].mode_effective or nil, 'block', 'block site effective mode block')
+            eq(cm ~= nil and cm.unknown_site.mode_effective or nil, 'observe', 'unknown site follows global mode')
+            eq(cm ~= nil and cm.maintain_exempt_m and cm.maintain_exempt_m.count or nil, 1, 'cfg.maintain_exempt_m built from global exempt list')
+            local m3 = io.open(path, 'wb')
+            m3:write(orig)
+            m3:close()
+            local m4 = io.open(sites_path, 'wb')
+            m4:write(sites_orig)
+            m4:close()
+            bump('mode-restore')
+            cfg = config.force_reload()
+            eq(cfg.global.maintain.notice.title, '', 'maintain notice restored to default (empty)')
+            eq(cfg.global.maintain.exempt_m.count, 0, 'maintain exempt list restored to empty')
+            eq(cfg.maintain_exempt_m.count, 0, 'cfg.maintain_exempt_m empty by default')
+        end
     end
 end)
 if not ok then failed = failed + 1; print('  FAIL config module: ' .. tostring(err)) end
@@ -723,6 +773,109 @@ do
     eq(page:find('<b>a&lt;b&gt;</b>', 1, true) ~= nil, true, 'custom html escapes contact')
     eq(page:sub(-1), '/', 'custom html ends with uri')
     eq(page:find('{HOST}', 1, true), nil, 'custom html leaves no placeholder')
+
+    -- ------------------------------------------------------------------
+    -- 运行模式：站点单独覆盖（block 拦截 / observe 观察 / maintain 停机维护），未设置时跟随全局
+    -- ------------------------------------------------------------------
+    -- 具名站点 Example.com（ngx.var.host），站点级字段通过 over 覆盖；mode_effective 按引擎加载时的算法算好
+    local function site_cfg(over)
+        local c = mk()
+        local s = { name = 'Example.com', enabled = true, defense_level = 0, host_list = {}, cc = c.global.cc, auto_ban = c.global.auto_ban, rules = {},
+            region = {}, region_explicit = false, white_m = empty, black_m = empty, url_wl = {}, param_wl = {}, custom = {} }
+        for k, v in pairs(over or {}) do s[k] = v end
+        if s.mode_effective == nil then s.mode_effective = (s.mode and s.mode ~= '' and s.mode) or c.global.mode end
+        if s.maintain_until == nil then s.maintain_until = 0 end
+        c.hosts['example.com'] = s
+        c.sites = { s }
+        return c, s
+    end
+    eq(action.type_name('maintain'), '停机维护', 'maintain type name')
+    -- 全局观察 + 站点拦截：地区命中 → 拦截（站点模式优先于全局）
+    reset(); cfg = site_cfg({ mode = 'block' }); cfg.global.mode = 'observe'; cfg.region_on = true
+    eq(engine.evaluate(cfg).code, 444, 'site block mode overrides global observe: region hit dropped')
+    ev = events_of(); eq(ev[1].action, 'drop', 'site block mode: region drop event')
+    -- 全局拦截 + 站点观察：地区命中 → 只记录
+    reset(); cfg = site_cfg({ mode = 'observe' }); cfg.region_on = true
+    eq(engine.evaluate(cfg), nil, 'site observe mode overrides global block: region hit allowed')
+    eq(#body, 0, 'site observe mode: no response body')
+    ev = events_of(); eq(ev[1].action, 'observe', 'site observe mode: region observe event'); eq(ev[1].status, 0, 'site observe mode: event status 0')
+    -- 未设置（跟随全局）：按全局处理
+    reset(); cfg = site_cfg({ mode = '' }); cfg.region_on = true
+    eq(engine.evaluate(cfg).code, 444, 'site without mode follows global block')
+    -- 站点观察 + CC 超限：只记录，不封禁、不拦截
+    reset(); cfg = site_cfg({ mode = 'observe' })
+    for i = 1, 4 do eq(engine.evaluate(cfg), nil, 'site observe mode: cc request ' .. i .. ' allowed') end
+    eq(cc.is_banned('8.8.8.8'), nil, 'site observe mode: no cc ban'); eq(events_of()[1].action, 'observe', 'site observe mode: cc observe event')
+    -- 站点观察 + 黑名单：管理员明确指定的拒绝项仍然生效
+    reset('9.9.9.9'); cfg = site_cfg({ mode = 'observe' }); cfg.black_m = ip.build_matcher({ { ip = '9.9.9.9', note = 'test' } })
+    eq(action.is_exit(engine.evaluate(cfg)), true, 'site observe mode: blacklist still blocks')
+    eq(events_of()[1].action, 'block', 'site observe mode: blacklist event action')
+    -- 站点观察 + 开放时间：只记录
+    reset(); cfg = site_cfg({ mode = 'observe', plan = schedule.build({ enabled = true, week = {} }) })
+    eq(engine.evaluate(cfg), nil, 'site observe mode: schedule closed allowed'); eq(#body, 0, 'site observe mode: schedule no page')
+    eq(events_of()[1].action, 'observe', 'site observe mode: schedule observe event')
+    -- 停机维护：所有请求返回 503 维护页；全局为观察模式时同样生效；不写攻击日志，只计数
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.global.mode = 'observe'; cfg.region_on = true
+    res = engine.evaluate(cfg)
+    eq(action.is_exit(res), true, 'maintain: request refused'); eq(ngx.status, 503, 'maintain: status 503')
+    eq(ngx.header['Retry-After'], '600', 'maintain: Retry-After defaults to 10 minutes')
+    eq(ngx.header['Cache-Control'], 'no-store', 'maintain: no-store')
+    page = table.concat(body)
+    eq(page:find('<h1>系统停机维护中</h1>', 1, true) ~= nil, true, 'maintain: default title')
+    eq(page:find('恢复时间待定', 1, true) ~= nil, true, 'maintain: no end time shows pending')
+    eq(page:find('example.com', 1, true) ~= nil, true, 'maintain: page shows host')
+    eq(page:find('8.8.8.8', 1, true) ~= nil, true, 'maintain: page shows client ip')
+    eq(page:find('<script>', 1, true), nil, 'maintain: page has no script')
+    eq(#events_of(), 0, 'maintain: no attack events'); eq(events.stat_get('maintain'), 1, 'maintain: stat counted')
+    eq(events.stat_get('blocked'), 0, 'maintain: not counted as blocked'); eq(events.stat_get('observe'), 0, 'maintain: not counted as observe')
+    eq(engine.evaluate(cfg) ~= nil, true, 'maintain: every request refused')
+    eq(events.stat_get('maintain'), 2, 'maintain: stat counts every request'); eq(#events_of(), 0, 'maintain: still no events')
+    eq(cc.is_banned('8.8.8.8'), nil, 'maintain: requests never reach CC')
+    -- 自定义文案与联系方式（标题转义，说明留空用默认）
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.global.maintain = { notice = { title = '升级 <维护中>', subtitle = '', contact = '请联系 IT 部门' } }
+    engine.evaluate(cfg); page = table.concat(body)
+    eq(page:find('升级 &lt;维护中&gt;', 1, true) ~= nil, true, 'maintain: custom title escaped')
+    eq(page:find('<p class="contact">请联系 IT 部门</p>', 1, true) ~= nil, true, 'maintain: contact shown')
+    eq(page:find('系统正在停机维护', 1, true) ~= nil, true, 'maintain: default subtitle kept')
+    -- 自定义 HTML：占位符替换
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.global.maintain = { notice = { html = '{HOST}|{TITLE}|{NEXT}|{CONTACT}|{IP}' } }
+    engine.evaluate(cfg); eq(table.concat(body), 'example.com|系统停机维护中|恢复时间待定||8.8.8.8', 'maintain: custom html placeholders')
+    -- 截止时间：页面显示预计恢复，Retry-After = 剩余秒数；到点后回落为全局模式
+    reset(); cfg = site_cfg({ mode = 'maintain', maintain_until = os.time() + 3600 }); cfg.global.maintain = { notice = { html = '{NEXT}' } }
+    engine.evaluate(cfg); page = table.concat(body)
+    eq(page == '恢复时间待定', false, 'maintain with end time shows the time instead of pending')
+    local ra = tonumber(ngx.header['Retry-After'])
+    eq(ra ~= nil and ra > 3500 and ra <= 3600, true, 'maintain: Retry-After is remaining seconds (got ' .. tostring(ra) .. ')')
+    reset(); cfg = site_cfg({ mode = 'maintain', maintain_until = os.time() - 10 }); cfg.global.mode = 'observe'; cfg.region_on = true
+    eq(engine.evaluate(cfg), nil, 'maintain expired: falls back to global observe (allowed)')
+    eq(ngx.status, 200, 'maintain expired: no maintenance page'); eq(#body, 0, 'maintain expired: no body')
+    eq(events_of()[1].action, 'observe', 'maintain expired: observe event per global mode')
+    reset(); cfg = site_cfg({ mode = 'maintain', maintain_until = os.time() - 10 }); cfg.global.mode = 'block'; cfg.region_on = true
+    eq(engine.evaluate(cfg).code, 444, 'maintain expired with global block: region hit dropped')
+    -- 放行：IP 白名单、全局维护放行 IP、证书验证目录；站点关闭（不防护）时整体跳过
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.white_m = ip.build_matcher({ { ip = '8.8.8.8' } })
+    eq(engine.evaluate(cfg), nil, 'maintain: whitelisted ip passes'); eq(#body, 0, 'maintain: whitelisted ip gets no page')
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.maintain_exempt_m = ip.build_matcher({ { ip = '8.8.8.0/24', note = 'office' } })
+    eq(engine.evaluate(cfg), nil, 'maintain: exempt ip passes'); eq(events.stat_get('maintain'), 0, 'maintain: exempt ip not counted')
+    reset('9.9.9.9'); cfg = site_cfg({ mode = 'maintain' }); cfg.maintain_exempt_m = ip.build_matcher({ { ip = '8.8.8.0/24' } })
+    engine.evaluate(cfg); eq(ngx.status, 503, 'maintain: ip outside exempt list still refused')
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.maintain_exempt_m = ip.build_matcher({ { ip = '8.8.8.0/24', expire = os.time() - 10 } })
+    engine.evaluate(cfg); eq(ngx.status, 503, 'maintain: expired exempt entry no longer passes')
+    reset(); cfg = site_cfg({ mode = 'maintain' }); ngx.var.request_uri = '/.well-known/acme-challenge/abc'; ngx.var.uri = '/.well-known/acme-challenge/abc'
+    eq(engine.evaluate(cfg), nil, 'maintain: acme challenge path passes'); eq(#body, 0, 'maintain: acme path gets no page')
+    reset(); cfg = site_cfg({ mode = 'maintain' }); ngx.var.request_uri = '/.well-known/acme-challengeX/abc'
+    engine.evaluate(cfg); eq(ngx.status, 503, 'maintain: acme prefix only matches the challenge directory')
+    reset(); cfg = site_cfg({ mode = 'maintain', enabled = false })
+    eq(engine.evaluate(cfg), nil, 'disabled site bypasses the engine even with maintain mode'); eq(#body, 0, 'disabled site: no page')
+    -- 模拟攻击的测试头只跳过白名单，不跳过维护页
+    reset(); cfg = site_cfg({ mode = 'maintain' }); cfg.secret = 'tests3cr3t'; cfg.white_m = ip.build_matcher({ { ip = '8.8.8.8' } }); ngx.var.http_x_gmwaf_test = 'tests3cr3t'
+    engine.evaluate(cfg); eq(ngx.status, 503, 'maintain: simulate header does not bypass the maintenance page')
+    -- 维护页之前的封禁 / 黑名单对维护中的站点不再可见（维护页优先）
+    reset('9.9.9.9'); cfg = site_cfg({ mode = 'maintain' }); cfg.black_m = ip.build_matcher({ { ip = '9.9.9.9' } })
+    engine.evaluate(cfg); eq(ngx.status, 503, 'maintain: maintenance page wins over blacklist page')
+    -- 未纳管域名（虚拟站点）没有 mode_effective 以外的字段也按全局处理
+    reset(); cfg = mk(); cfg.unknown_site.mode_effective = 'maintain'; cfg.unknown_site.maintain_until = 0
+    engine.evaluate(cfg); eq(ngx.status, 503, 'unknown site in maintain mode gets the page')
 end
 
 -- ---------------------------------------------------------------------

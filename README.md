@@ -1,7 +1,7 @@
 # GmWaf · 感梦nginx防火墙
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.4.3-green.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.5.0-green.svg)](VERSION)
 
 **自研的 Nginx-Lua 网站防火墙（WAF）**：直接运行在现有 Nginx 的 `access` 阶段，不重编译 Nginx、不改站点配置、随时可卸载回滚。可作为宝塔面板插件使用，也可以在任意带 `ngx_lua` 的 Nginx / OpenResty 上一键安装。
 
@@ -27,6 +27,8 @@
 | URL / 参数白名单 | 匹配的 URL 或参数跳过规则检测，用于消除误报 |
 | 地区限制 | 黑名单 / 白名单两种方式；内置地区、大洲、省份、国家 / 地区与自定义分组（如「欧美日」）；基于离线 IP 库，可在线更新 |
 | 开放时间 | 按 7 × 24 小时网格设置可访问时段，全局 + 站点两级；内置法定节假日与调休（可在线更新、逐日指定）；非开放时间显示提示页；例外 IP 只跳过时间检查 |
+| 站点运行模式 | 每个站点单独选择：拦截 / 观察 / 停机维护，或跟随全局（不防护保留为独立选项）；站点列表直接显示各站点实际生效的防御等级、CC、地区限制、开放时间，可筛选、批量设置 |
+| 停机维护 | 站点暂时对外关闭：访客看到维护页（503 + Retry-After），可设截止时间自动恢复、放行 IP；证书续签不受影响 |
 | 阻断 / 拒绝 | 每个防护项目可分别选择：阻断（静默断开，不给任何提示）或拒绝（返回说明页面）；地区限制默认阻断，其余默认拒绝 |
 | 攻击来源 | 按 IP / 国家聚合攻击次数、类型、主要攻击域名、封禁状态；一键封禁、加白 |
 | 攻击地图 | 世界地图上的攻击来源与走向：飞线从攻击源指向服务器位置，国内按省份；国家 / 省份 / 城市排行；服务器位置自动识别或手动指定 |
@@ -57,7 +59,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf gmwaf-1.4.3-linux-amd64.tar.gz && cd gmwaf && bash install.sh
+tar -xzf gmwaf-1.5.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 
 ### 安装后

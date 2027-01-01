@@ -19,7 +19,7 @@ local LOG_DIR = WAF_LOG_DIR or (base .. '/logs/events/')
 local RUN_DIR = WAF_RUN_DIR or (base .. '/run/')
 local t_concat = table.concat
 
-M.VERSION = '1.4.3'
+M.VERSION = '1.5.0'
 M.LOG_DIR = LOG_DIR
 M.RUN_DIR = RUN_DIR
 
@@ -192,6 +192,7 @@ local function heartbeat_tick(premature)
             invalid_rules = cfg and cfg.invalid or {}, config_reload = config.reloads(), last_errors = M.last_errors(),
             stats = {
                 requests = M.stat_get('requests'), blocked = M.stat_get('blocked'), observe = M.stat_get('observe'),
+                maintain = M.stat_get('maintain'),
                 banned_hits = M.stat_get('banned_hits'), bans = M.stat_get('bans'), whitelisted = M.stat_get('whitelisted'),
                 errors = M.stat_get('errors'), evt_dropped = M.stat_get('evt_dropped'), flush_errors = M.stat_get('flush_errors'),
                 evt_written = M.stat_get('evt_written'), evt_queue = E and E:llen('q') or -1,
