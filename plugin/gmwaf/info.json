@@ -2,7 +2,7 @@
   "title": "感梦nginx防火墙",
   "name": "gmwaf",
   "ps": "GmWaf 感梦nginx防火墙：SQL注入/XSS/命令注入/敏感文件/扫描器规则拦截、CC防御、自动封禁、IP黑白名单、人机验证、地区限制、开放时间（按时间段开放）、站点运行模式（拦截 / 观察 / 停机维护）、攻击日志与监控报表。<span style='color:#888'>（基于 Nginx access 阶段 Lua 引擎，不重编译 Nginx；新安装默认观察模式）</span>",
-  "versions": "1.7",
+  "versions": "1.8",
   "checks": "/www/server/panel/plugin/gmwaf",
   "author": "感梦",
   "home": "https://github.com/henagyangedu/gmwaf",

@@ -189,15 +189,15 @@ def main():
     print('== 4e. 程序版本检测 / 一键升级')
     j = api('upgrade')
     up = j.get('data') or {}
-    check('GET upgrade', j.get('ok') is True and up.get('current') == '1.7.1' and up.get('running') is False and isinstance(up.get('auto_check'), bool), '-> %s' % j.get('msg'))
+    check('GET upgrade', j.get('ok') is True and up.get('current') == '1.8.0' and up.get('running') is False and isinstance(up.get('auto_check'), bool), '-> %s' % j.get('msg'))
     j = api('upgrade/check', 'POST')
     up = j.get('data') or {}
     check('POST upgrade/check', j.get('ok') is True and bool((up.get('latest') or {}).get('version')), '' if j.get('ok') else '-> %s' % j.get('msg'))
-    print('       远端版本: %s%s' % ((up.get('latest') or {}).get('version'), '（比当前旧，正常：1.7.1 尚未发布）' if (up.get('latest') or {}).get('downgrade') else ''))
+    print('       远端版本: %s%s' % ((up.get('latest') or {}).get('version'), '（比当前旧，正常：1.8.0 尚未发布）' if (up.get('latest') or {}).get('downgrade') else ''))
     # 远端不比当前新：不允许一键"升级"（防止误降级）
     j = api('upgrade/start', 'POST', {})
     check('远端不比当前新时拒绝升级', j.get('ok') is False and '不比它新' in (j.get('msg') or ''), '-> %s' % j.get('msg'))
-    j = api('upgrade/start', 'POST', {'version': '1.7.1; id'})
+    j = api('upgrade/start', 'POST', {'version': '1.8.0; id'})
     check('非法版本号被拒绝', j.get('ok') is False)
 
     print('== 4a. 授权 / Pro 接口（经面板代理）')

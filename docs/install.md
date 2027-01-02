@@ -43,7 +43,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 脚本会从 Gitee 下载发布包（失败时自动切换 GitHub），用 `SHA256SUMS` 校验后安装。正常输出如下（节选）：
 
 ```text
-[gmwaf] 已下载 gmwaf 1.7.1（linux/amd64），SHA256 校验通过
+[gmwaf] 已下载 gmwaf 1.8.0（linux/amd64），SHA256 校验通过
 [gmwaf] 文件已安装到 /www/server/gmwaf（first，linux/amd64）
 [gmwaf] 写入默认配置 conf/global.json
   已加入白名单的本机地址: 10.0.0.12
@@ -56,7 +56,7 @@ nginx.conf 已修补（标记块位于第 29 行附近）
 [gmwaf] gmwafd 已启动（active），监听 127.0.0.1:6886
 [gmwaf] 宝塔面板插件已安装：软件商店 → 已安装 → 感梦nginx防火墙（已打开的面板页面请刷新一次）
 
-[gmwaf] GmWaf 感梦nginx防火墙 1.7.1 安装完成（linux/amd64，first）
+[gmwaf] GmWaf 感梦nginx防火墙 1.8.0 安装完成（linux/amd64，first）
       安装目录 /www/server/gmwaf    配置 /www/server/gmwaf/conf    日志 /www/server/gmwaf/logs/events/    状态 /www/server/gmwaf/run/runtime.json
       服务名 gmwafd（systemctl status gmwafd）
       当前为观察模式：命中规则的请求只记录到攻击日志，不拦截（手动加入黑名单的 IP 仍会拦截）
@@ -66,7 +66,7 @@ nginx.conf 已修补（标记块位于第 29 行附近）
 
 ```bash
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --no-plugin     # 不安装宝塔面板插件
-curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --version 1.7.1 # 安装指定版本（默认最新）
+curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --version 1.8.0 # 安装指定版本（默认最新）
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --mirror https://内网镜像/gmwaf   # 指定下载源
 curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --base /opt/gmwaf           # 指定安装目录
 ```
@@ -96,7 +96,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash -s -- --b
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing        # 应显示 OK
-tar -xzf gmwaf-1.7.1-linux-amd64.tar.gz
+tar -xzf gmwaf-1.8.0-linux-amd64.tar.gz
 cd gmwaf
 bash install.sh
 ```

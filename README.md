@@ -1,7 +1,7 @@
 # GmWaf · 感梦nginx防火墙
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.7.1-green.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.8.0-green.svg)](VERSION)
 
 **自研的 Nginx-Lua 网站防火墙（WAF）**：直接运行在现有 Nginx 的 `access` 阶段，不重编译 Nginx、不改站点配置、随时可卸载回滚。可作为宝塔面板插件使用，也可以在任意带 `ngx_lua` 的 Nginx / OpenResty 上一键安装。
 
@@ -60,7 +60,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf gmwaf-1.7.1-linux-amd64.tar.gz && cd gmwaf && bash install.sh
+tar -xzf gmwaf-1.8.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 
 ### 安装后

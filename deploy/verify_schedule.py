@@ -141,7 +141,7 @@ def main():
             tp.append('127.0.0.1')
         ng['trusted_proxies'] = tp
         ng['schedule'] = schedule or {'enabled': False, 'tz_offset': 480, 'week': [OPEN] * 7,
-                                      'holidays': {'enabled': True, 'follow_makeup': True, 'closed': [], 'open': [], 'overrides': {}},
+                                      'holidays': {'enabled': False, 'follow_makeup': True, 'closed': [], 'open': [], 'overrides': {}},
                                       'notice': {'title': '', 'subtitle': '', 'contact': '', 'html': ''}, 'exempt': []}
         ng['actions'] = dict(ng.get('actions') or {})
         ng['actions'].update(actions or {})
@@ -165,13 +165,16 @@ def main():
 
     try:
         print('== 全局计划全天开放 + 测试站点单独设置：全天关闭')
+        # 全局计划关闭节假日规则：法定节假日按日历会整体关闭，真实站点就不是"全天开放"了
         apply(schedule={'enabled': True, 'tz_offset': 480, 'week': [OPEN] * 7,
-                        'holidays': {'enabled': True, 'follow_makeup': True, 'closed': [], 'open': [], 'overrides': {}},
+                        'holidays': {'enabled': False, 'follow_makeup': True, 'closed': [], 'open': [], 'overrides': {}},
                         'notice': {'title': '', 'subtitle': '', 'contact': '', 'html': ''}, 'exempt': []})
         st, body, h = hit(real_host, '223.5.5.5')
         check('真实站点跟随全局（全天开放）可访问', st == 200, '-> %s' % st)
         st, body, h = hit(TEST_HOST, '223.5.5.5')
         check('非开放时间返回 503', st == 503, '-> %s' % st)
+        st, body, h = hit(TEST_HOST, '223.5.5.5', path='/?id=1%27%20union%20select%201,2,3--')
+        check('开放时间先于规则检测：非开放时间的攻击请求按时间处理（503 提示页）', st == 503 and '系统暂未开放访问' in body, '-> %s' % st)
         check('提示页为默认标题', '系统暂未开放访问' in body, '')
         check('提示页含联系方式', '验证联系 0000' in body, '')
         check('提示页含域名与落款', TEST_HOST in body and '感梦nginx防火墙' in body, '')
@@ -226,7 +229,7 @@ def main():
         print('== 下次开放时间与 Retry-After（每天只开放 2 小时后的那个小时）')
         hour = (beijing_now().hour + 2) % 24
         row = ''.join('1' if i == hour else '0' for i in range(24))
-        apply(site_schedule=closed_week(week=[row] * 7))
+        apply(site_schedule=closed_week(week=[row] * 7, holidays={'enabled': False, 'follow_makeup': True, 'closed': [], 'open': [], 'overrides': {}}))
         st, body, h = hit(TEST_HOST, '223.5.5.6')
         ra = {k.lower(): v for k, v in h.items()}.get('retry-after')
         check('当前关闭返回 503', st == 503, '-> %s' % st)

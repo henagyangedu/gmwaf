@@ -1,8 +1,9 @@
 -- gmwaf :: engine.lua  检测主流水线（在 access 阶段执行）
 --
 -- 顺序：总开关 → 站点识别(按 host) → 客户端 IP → IP 白名单 → 停机维护 → 临时封禁 → 人机验证端点 → IP 黑名单
---       → 请求方法 → URL 白名单 → 敏感路径 → URI/参数/Cookie/请求体规则 → 扫描器 UA → 自定义规则
---       → 地区限制 → 开放时间 → CC 防御（含人机验证）
+--       → 请求方法 → 地区限制 → 开放时间 → URL 白名单 → 敏感路径 → URI/参数/Cookie/请求体规则 → 扫描器 UA
+--       → 自定义规则 → CC 防御（含人机验证）
+--       1.8.0 起地区限制与开放时间在规则检测之前：不允许访问的流量没有再做规则检测的意义（也不必读请求体）。
 --
 -- 运行模式（每个请求按站点生效的模式处理）：全局 mode = observe | block；站点可用 mode 单独覆盖为
 -- block 拦截 / observe 观察 / maintain 停机维护，未设置时跟随全局。
@@ -36,7 +37,7 @@ local s_lower, s_match, s_sub = string.lower, string.match, string.sub
 local ngx_re_match = ngx.re.match
 local ngx_re_find = ngx.re.find
 
-local VERSION = '1.7.1'
+local VERSION = '1.8.0'
 M.VERSION = VERSION
 
 -- 地区限制钩子（由 region 模块通过 set_region 替换；默认恒为允许）
@@ -282,6 +283,67 @@ local function run(cfg)
         return ctx.exit_res
     end
 
+    -- 6) 地区限制（站点配置优先，否则沿用全局配置；需要 IP 归属地库，未加载时自动跳过）
+    local region_cfg = (site.region_explicit and site.region) or g.region
+    if type(region_cfg) == 'table' and region_cfg.enabled == true and region_enabled(cfg) then
+        local allow, raw, label = region_check(cfg, ip_addr, site)
+        if not allow then
+            local whitelist = region_cfg.mode == 'allow'
+            local rule_text = (label ~= nil and label ~= '') and label or (whitelist and '不在允许名单' or '地区限制')
+            if observe then
+                -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
+                events.stat_incr('observe')
+                events.stat_incr('cat:region')
+                if events.rate_once('rg:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'region', rule_text, raw or '', 'ip', '', 'observe', nil, 0)
+                end
+            else
+                events.stat_incr('blocked')
+                events.stat_incr('cat:region')
+                -- 默认阻断（静默断开，不给被限制地区任何提示），可设为拒绝（返回阻断页）
+                local silent = action_of(g, 'region') == 'block'
+                if events.rate_once('rg:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'region', rule_text, raw or '', 'ip', '', silent and 'drop' or 'block', nil, silent and 444 or g.block.status)
+                end
+                if silent then
+                    drop_now(ctx)
+                else
+                    block_now(cfg, site, ctx, 'region', rule_text,
+                        whitelist and '地区访问限制：所在地区不在允许名单' or '地区访问限制：所在地区被限制访问')
+                end
+                return ctx.exit_res
+            end
+        end
+    end
+
+    -- 6b) 开放时间（站点跟随全局计划或单独设置；例外 IP 只跳过本项检查，其余检查照常进行）
+    local plan = site.plan
+    if plan and plan.enabled and not schedule.is_open(plan, now) and not schedule.is_exempt(plan, ip_num, ip_bin, now) then
+        if observe then
+            -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
+            events.stat_incr('observe')
+            events.stat_incr('cat:schedule')
+            if events.rate_once('sch:' .. ip_addr, 60) then
+                push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'observe', nil, 0)
+            end
+        else
+            events.stat_incr('blocked')
+            events.stat_incr('cat:schedule')
+            if action_of(g, 'schedule') == 'block' then
+                if events.rate_once('sch:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'drop', nil, 444)
+                end
+                drop_now(ctx)
+            else
+                if events.rate_once('sch:' .. ip_addr, 60) then
+                    push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'block', nil, 503)
+                end
+                ctx.exit_res = action.schedule_page(cfg, site, plan, ctx, floor(now))
+            end
+            return ctx.exit_res
+        end
+    end
+
     -- 路径解析
     local path_raw, query = s_match(uri_raw, '^(.-)%?(.*)$')
     if not path_raw then path_raw, query = uri_raw, '' end
@@ -294,7 +356,7 @@ local function run(cfg)
         if decoded ~= path then path_hay = path .. '\n' .. decoded end
     end
 
-    -- URL 白名单：跳过规则扫描（仍做 CC）
+    -- URL 白名单：跳过规则扫描（地区限制、开放时间、CC 照常）
     local whitelisted = false
     if #cfg.url_wl > 0 and (match_patterns(cfg.url_wl, path) or match_patterns(cfg.url_wl, uri_raw)) then whitelisted = true
     elseif #site.url_wl > 0 and (match_patterns(site.url_wl, path) or match_patterns(site.url_wl, uri_raw)) then whitelisted = true end
@@ -343,6 +405,7 @@ local function run(cfg)
         return check_custom('args', hay, pl)
     end
 
+    -- 7) 规则检测（URL 白名单命中时跳过；拦截模式命中即结束，观察模式只记录）
     if not whitelisted then
         -- 1) 敏感文件/目录：对任何路径都检查
         if check_cat('sensitive', 'url', path) then return ctx.exit_res end
@@ -411,68 +474,7 @@ local function run(cfg)
         end
     end
 
-    -- 8) 地区限制（站点配置优先，否则沿用全局配置；需要 IP 归属地库，未加载时自动跳过）
-    local region_cfg = (site.region_explicit and site.region) or g.region
-    if type(region_cfg) == 'table' and region_cfg.enabled == true and region_enabled(cfg) then
-        local allow, raw, label = region_check(cfg, ip_addr, site)
-        if not allow then
-            local whitelist = region_cfg.mode == 'allow'
-            local rule_text = (label ~= nil and label ~= '') and label or (whitelist and '不在允许名单' or '地区限制')
-            if observe then
-                -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
-                events.stat_incr('observe')
-                events.stat_incr('cat:region')
-                if events.rate_once('rg:' .. ip_addr, 60) then
-                    push_event(ctx, site, 'region', rule_text, raw or '', 'ip', '', 'observe', nil, 0)
-                end
-            else
-                events.stat_incr('blocked')
-                events.stat_incr('cat:region')
-                -- 默认阻断（静默断开，不给被限制地区任何提示），可设为拒绝（返回阻断页）
-                local silent = action_of(g, 'region') == 'block'
-                if events.rate_once('rg:' .. ip_addr, 60) then
-                    push_event(ctx, site, 'region', rule_text, raw or '', 'ip', '', silent and 'drop' or 'block', nil, silent and 444 or g.block.status)
-                end
-                if silent then
-                    drop_now(ctx)
-                else
-                    block_now(cfg, site, ctx, 'region', rule_text,
-                        whitelist and '地区访问限制：所在地区不在允许名单' or '地区访问限制：所在地区被限制访问')
-                end
-                return ctx.exit_res
-            end
-        end
-    end
-
-    -- 8b) 开放时间（站点跟随全局计划或单独设置；例外 IP 只跳过本项检查，其余检查照常进行）
-    local plan = site.plan
-    if plan and plan.enabled and not schedule.is_open(plan, now) and not schedule.is_exempt(plan, ip_num, ip_bin, now) then
-        if observe then
-            -- 观察模式：只记录，不拦截。计数每次都记，事件每个 IP 每分钟最多一条
-            events.stat_incr('observe')
-            events.stat_incr('cat:schedule')
-            if events.rate_once('sch:' .. ip_addr, 60) then
-                push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'observe', nil, 0)
-            end
-        else
-            events.stat_incr('blocked')
-            events.stat_incr('cat:schedule')
-            if action_of(g, 'schedule') == 'block' then
-                if events.rate_once('sch:' .. ip_addr, 60) then
-                    push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'drop', nil, 444)
-                end
-                drop_now(ctx)
-            else
-                if events.rate_once('sch:' .. ip_addr, 60) then
-                    push_event(ctx, site, 'schedule', plan.hours_text, schedule.fmt(now, plan.tz), 'time', '', 'block', nil, 503)
-                end
-                ctx.exit_res = action.schedule_page(cfg, site, plan, ctx, floor(now))
-            end
-            return ctx.exit_res
-        end
-    end
-
-    -- 9) CC 防御
+    -- 8) CC 防御
     local c = site.cc
     if c.enabled and not (is_static and not c.count_static) and not (g.spider_bypass.enabled and is_spider(ctx.ua)) then
         local passed = (c.mode ~= 'block') and cc.has_pass(ip_addr)

@@ -68,7 +68,7 @@ try:
     pid1, ver1 = sh('systemctl show -p MainPID --value gmwafd'), open(BASE + '/VERSION').read().strip()
     md5_1 = sh('md5sum /www/server/nginx/conf/nginx.conf | cut -c1-8')
     print('after: pid=%s VERSION=%s daemon=%s nginx.conf=%s active=%s' % (pid1, ver1, sh(BASE + '/bin/gmwafd -v'), md5_1, sh('systemctl is-active gmwafd')))
-    ok = run.get('rc') == 0 and ver1 == '1.7.1' and pid1 != pid0 and md5_1 == md5_0
+    ok = run.get('rc') == 0 and ver1 == '1.8.0' and pid1 != pid0 and md5_1 == md5_0
     info = api('upgrade')
     print('current reported by daemon: %s' % info.get('current'))
     print('UPGRADE TEST %s' % ('PASSED' if ok else 'FAILED'))
