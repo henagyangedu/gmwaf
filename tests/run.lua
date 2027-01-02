@@ -134,6 +134,22 @@ eq(#pl2, 1, 'param whitelist skip'); eq(skipped, 1, 'skipped count'); eq(hay2:fi
 local ck = decoder.parse_cookies('a=1; sid=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E')
 eq(ck:find('onerror=alert(1)', 1, true) ~= nil, true, 'cookie decoded')
 eq(decoder.json_unescape('{\"a\":\"\\u003cscript\\u003e\"}'), '{"a":"<script>"}', 'json_unescape')
+-- 请求头 haystack：名称小写、值解码；Cookie / User-Agent / 测试头不在此列；重复头合并
+do
+    local saved = ngx.req.get_headers
+    ngx.req.get_headers = function()
+        return { ['X-Api-Version'] = '${jndi:%20ldap://x}', cookie = 'a=1', ['user_agent'] = 'ua', ['x_gmwaf_test'] = 'secret', accept = { 'text/html', '*/*' } }
+    end
+    local hh = decoder.header_hay(8192)
+    eq(hh:find('x-api-version: ${jndi: ldap://x}', 1, true) ~= nil, true, 'header hay decoded')
+    eq(hh:find('accept: text/html', 1, true) ~= nil and hh:find('accept: */*', 1, true) ~= nil, true, 'header hay multi-value')
+    eq(hh:find('cookie', 1, true), nil, 'header hay excludes cookie')
+    eq(hh:find('user-agent', 1, true), nil, 'header hay excludes user-agent')
+    eq(hh:find('secret', 1, true), nil, 'header hay excludes test header')
+    ngx.req.get_headers = function() error('boom') end
+    eq(decoder.header_hay(8192), '', 'header hay fails open')
+    ngx.req.get_headers = saved
+end
 
 -- ---------------------------------------------------------------------
 -- config（加载真实目录，若有）
@@ -216,6 +232,44 @@ local ok, err = pcall(function()
             bump('restore')
             cfg = config.force_reload()
             eq(#cfg.sites, 0, 'temporary sites removed after hot-reload test')
+        end
+        -- 规则覆盖层（conf/rules-overlay.json）：停用内置规则、修改等级 / 说明、新增规则；删掉文件后恢复出厂规则
+        do
+            local ov_path = conf_dir .. 'rules-overlay.json'
+            local sqli = cfg.categories.sqli
+            local n0 = #sqli.rules
+            local first = sqli.rules[1].id
+            local f6 = io.open(ov_path, 'wb')
+            f6:write(json.encode({ version = 1, categories = { sqli = {
+                disabled = { first }, edits = { ['sqli-005'] = { level = 3, desc = '改过的说明' } },
+                extra = { { id = 'mine-1', pattern = 'zzqqxx', level = 2, desc = '自定义' }, { id = first, pattern = 'ignored', level = 1 } },
+            } } }))
+            f6:close()
+            bump('overlay')
+            local cfg6 = config.force_reload()
+            local s6 = cfg6.categories.sqli
+            eq(#s6.rules, n0 + 1, 'overlay: extra rule appended (id clashing with builtin ignored)')
+            eq(#cfg6.invalid, 0, 'overlay: no invalid rules')
+            local d_first, e005, mine = nil, nil, nil
+            for _, r in ipairs(s6.rules) do
+                if r.id == first then d_first = r end
+                if r.id == 'sqli-005' then e005 = r end
+                if r.id == 'mine-1' then mine = r end
+            end
+            eq(d_first and d_first.disabled, true, 'overlay: builtin rule disabled')
+            eq(e005 and e005.level, 3, 'overlay: level edited')
+            eq(e005 and e005.desc, '改过的说明', 'overlay: desc edited')
+            eq(mine ~= nil and mine.extra, true, 'overlay: extra rule flagged')
+            eq(cfg6.header_rules, true, 'header scope present (rce-009)')
+            eq(cfg6.global.inspect.headers, true, 'header inspection on by default')
+            eq(cfg6.global.inspect.multipart_scan_size, 16777216, 'multipart scan size default')
+            os.remove(ov_path)
+            bump('overlay-off')
+            local cfg7 = config.force_reload()
+            eq(#cfg7.categories.sqli.rules, n0, 'overlay removed: factory rule count restored')
+            local d7 = nil
+            for _, r in ipairs(cfg7.categories.sqli.rules) do if r.id == first then d7 = r end end
+            eq(d7 and d7.disabled, nil, 'overlay removed: rule enabled again')
         end
         -- 品牌阻断页：全局 block.type=brand + brand 字段规范化；站点 block_type / brand（非字符串字段丢弃、未知类型回到跟随全局）
         do

@@ -1,7 +1,7 @@
 # GmWaf · 感梦nginx防火墙
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.5.0-green.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.6.0-green.svg)](VERSION)
 
 **自研的 Nginx-Lua 网站防火墙（WAF）**：直接运行在现有 Nginx 的 `access` 阶段，不重编译 Nginx、不改站点配置、随时可卸载回滚。可作为宝塔面板插件使用，也可以在任意带 `ngx_lua` 的 Nginx / OpenResty 上一键安装。
 
@@ -20,7 +20,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| 规则防护 | 内置 7 类 177 条规则：SQL 注入、XSS、命令 / 代码注入、路径穿越 / 文件包含、敏感文件 / 目录、扫描器 / 恶意客户端、恶意文件上传；三档防御等级；可启停、编辑、新增自定义规则 |
+| 规则防护 | 内置 7 类 206 条规则：SQL 注入、XSS、命令 / 代码注入、路径穿越 / 文件包含、敏感文件 / 目录、扫描器 / 恶意客户端、恶意文件上传；三档防御等级；可启停、编辑、新增自定义规则；规则库在线更新（可回退），您的改动在更新后保留 |
 | CC 防御 | 每 IP 周期内请求计数，处置方式：直接封禁 / JS 挑战 / 验证码（人机验证）；静态资源可不计数；主流搜索引擎蜘蛛放行 |
 | 自动封禁 | 同一 IP 在时间窗口内命中攻击规则达到阈值后自动临时封禁 |
 | IP 黑白名单 | 全局 + 站点级，支持 IPv4 / IPv6 / CIDR、备注与到期时间，手动封禁 / 解封 |
@@ -33,7 +33,7 @@
 | 攻击来源 | 按 IP / 国家聚合攻击次数、类型、主要攻击域名、封禁状态；一键封禁、加白 |
 | 攻击地图 | 世界地图上的攻击来源与走向：飞线从攻击源指向服务器位置，国内按省份；国家 / 省份 / 城市排行；服务器位置自动识别或手动指定 |
 | 日志与报表 | 攻击日志（归属地、访问域名、命中规则）、封锁记录、操作日志、网站监控报表；导出 CSV |
-| 模拟攻击 | 从服务器本机发送 14 个构造用例，逐条显示命中规则，不影响线上 |
+| 模拟攻击 | 从服务器本机发送 26 个构造用例，逐条显示命中规则，不影响线上 |
 | 配置管理 | 导入 / 导出全部配置与规则；站点自动同步；操作日志 |
 | Pro 功能 | 机器绑定授权码激活：品牌阻断页、攻击通知（邮件 / 钉钉 / 企业微信 / 飞书 / Slack）、报表导出 CSV、更长日志保留；到期自动降级为免费版，防护不受影响 |
 
@@ -59,7 +59,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf gmwaf-1.5.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
+tar -xzf gmwaf-1.6.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 
 ### 安装后
@@ -99,7 +99,7 @@ tar -xzf gmwaf-1.5.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 install.sh          一键安装脚本（也是离线包内的安装入口）
 engine/             Lua 引擎（init.lua / init_worker.lua / access.lua + lib/）
-rules/              内置规则（7 类 177 条）
+rules/              内置规则（7 类 206 条）
 deploy/             nginx 片段、install.sh / uninstall.sh / precheck.sh / smoke_live.sh、systemd 单元、默认配置
 plugin/gmwaf/       宝塔面板插件壳（info.json、gmwaf_main.py、index.html、install.sh、图标）
 tests/run.lua       Lua 单元测试（772 项）

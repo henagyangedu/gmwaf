@@ -2,12 +2,12 @@
   "category": "lfi",
   "title": "路径穿越/文件包含",
   "description": "检测目录穿越、本地文件包含、敏感系统文件读取等特征。",
-  "prefilter": "\\.\\./|\\.\\.\\\\|%2e%2e|%252e|%c0%ae|%c0%af|%uff0e|%e0%80%af|%c1%9c|/etc/|/proc/|boot\\.ini|win\\.ini|windows[/\\\\]+(system32|syswow64|win\\.ini)|/root/|/home/[^/]+/\\.(bash|ssh|profile)|\\.ssh/|id_rsa|web\\.config|wp-config\\.php|\\.bash_history|\\.mysql_history|file://|smb://|[\\\\]{2}[0-9]{1,3}\\.|/var/log/|/www/server/|/www/wwwroot|/www/wwwlogs|/usr/local/|/opt/|/tmp/|\\.(sqlite|db|mdb|bak|old|orig|swp)\\b|(file|path|page|include|tpl|template|module|doc|document|folder|dir|root|view|load|lang|font|shape|adapter)=\\s*['\"]?\\s*(https?|ftp)://",
   "scopes": ["url", "args", "body", "cookie"],
+  "prefilter": "\\.\\./|\\.\\.\\\\|%2e%2e|%252e|%c0%ae|%c0%af|%uff0e|%e0%80%af|%c1%9c|/etc/|/proc/|boot\\.ini|win\\.ini|windows[/\\\\]+(system32|syswow64|win\\.ini)|/root/|/home/[^/]+/\\.(bash|ssh|profile)|\\.ssh/|id_rsa|web\\.config|wp-config\\.php|\\.bash_history|\\.mysql_history|file://|smb://|[\\\\]{2}[0-9]{1,3}\\.|/var/log/|/www/server/|/www/wwwroot|/www/wwwlogs|/usr/local/|/opt/|/tmp/|\\.(sqlite|db|mdb|bak|old|orig|swp)\\b|(file|path|page|include|tpl|template|module|doc|document|folder|dir|root|view|load|lang|font|shape|adapter)=\\s*['\"]?\\s*(https?|ftp)://|%5c",
   "rules": [
     { "id": "lfi-001", "pattern": "(\\.\\./){3,}|(\\.\\.\\\\){2,}|(\\.\\.;/){2,}|%2e%2e%2f(%2e%2e%2f|%2f)|%252e%252e|%c0%ae%c0ae|%uff0e%uff0e|%e0%80%af%e0%80%af|%c1%9c", "level": 1, "desc": "多级目录穿越 / 编码混淆" },
     { "id": "lfi-002", "pattern": "\\.\\.[/\\\\][^\\n]{0,60}(/etc/|/proc/|/root|/home/|/var/|/www/|/tmp/|/usr/|/opt/|/boot/|windows|win\\.ini|\\.ssh|\\.bash)", "level": 1, "desc": "目录穿越指向系统目录" },
-    { "id": "lfi-003", "pattern": "/etc/(passwd|shadow|hosts|group|issue|hostname|nginx|apache2?|httpd|my\\.cnf|php|sudoers|crontab|fstab|profile|resolv\\.conf|ssh/|passwd-|shadow-|apt/|yum|cron\\.)", "level": 1, "desc": "读取 /etc 系统文件" },
+    { "id": "lfi-003", "pattern": "/etc/(\\./)?(passwd|shadow|hosts|group|issue|hostname|nginx|apache2?|httpd|my\\.cnf|php|sudoers|crontab|fstab|profile|resolv\\.conf|ssh/|passwd-|shadow-|apt/|yum|cron\\.)", "level": 1, "desc": "读取 /etc 系统文件" },
     { "id": "lfi-004", "pattern": "/proc/(self|version|cpuinfo|environ|cmdline|mounts|net/|1/(environ|cmdline)|\\d+/(environ|cmdline|maps))", "level": 1, "desc": "读取 /proc 信息" },
     { "id": "lfi-005", "pattern": "boot\\.ini|\\bwin\\.ini\\b|windows[/\\\\]+(system32|syswow64|win\\.ini)|windows/win", "level": 1, "desc": "读取 Windows 系统文件" },
     { "id": "lfi-006", "pattern": "(/root/|/home/[^/]+/)\\.bash_history|/root/\\.ssh/|\\.ssh/(id_rsa|id_ed25519|authorized_keys|known_hosts)|(^|[/'\"])id_rsa\\b|/home/[^/]+/\\.bashrc", "level": 1, "desc": "读取用户 SSH/历史文件" },
@@ -19,6 +19,7 @@
     { "id": "lfi-012", "pattern": "[^a-z]\\.{2}[/\\\\]|%2e%2e[/\\\\]|%2f%2e%2e|\\.\\.%2f|\\.\\.%5c", "level": 3, "desc": "目录穿越（任意层级，严格模式）" },
     { "id": "lfi-013", "pattern": "(file|path|page|include|tpl|template|module|doc|document|folder|dir|root|view|load|lang|font|shape|adapter)=\\s*['\"]?\\s*(https?:|ftp:)://", "level": 3, "desc": "文件包含参数指向外部 URL (RFI，严格模式)" },
     { "id": "lfi-014", "pattern": "\\.(sqlite3?|db|mdb|bak|old|orig|swp)\\s*($|[\\n\\r&\"'])", "level": 3, "desc": "直接请求数据库/备份类文件（严格模式）" },
-    { "id": "lfi-015", "pattern": "/usr/local/(etc|bin|nginx|php|mysql|redis)|/opt/[a-z]+/(conf|config|etc)|/tmp/[a-z0-9_-]{3,}\\.(sh|php|py|pl|elf|so)", "level": 3, "desc": "引用本地服务目录/临时可执行文件（严格模式）" }
+    { "id": "lfi-015", "pattern": "/usr/local/(etc|bin|nginx|php|mysql|redis)|/opt/[a-z]+/(conf|config|etc)|/tmp/[a-z0-9_-]{3,}\\.(sh|php|py|pl|elf|so)", "level": 3, "desc": "引用本地服务目录/临时可执行文件（严格模式）" },
+    { "id": "lfi-016", "pattern": "(\\.\\\\.\\\\){2,}|(\\.\\\\.\\\\.\\\\){2,}|%5c\\.\\.%5c|%5c\\.\\.\\\\", "level": 2, "desc": "JSON 转义的反斜杠目录穿越", "since": "2027.01.02" }
   ]
 }

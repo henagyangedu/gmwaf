@@ -229,7 +229,23 @@ systemctl status gmwafd
 
 ### 配置文件在哪里，可以直接改吗
 
-配置在 `/www/server/gmwaf/conf/`（`global.json`、`sites.json`、`ip_blacklist.json`、`ip_whitelist.json`、`url_whitelist.json`、`custom_rules.json`、`region_groups.json`），规则在 `/www/server/gmwaf/rules/`。推荐通过控制台修改：控制台写入时会做校验，并原子写入、触发热加载。如果直接编辑文件，保存后执行 `echo "$(date +%s)" > /www/server/gmwaf/conf/.version` 让引擎重新加载；JSON 写错时引擎会继续使用上一份有效配置，并在「系统设置 → 运行状态」里显示配置错误。
+配置在 `/www/server/gmwaf/conf/`（`global.json`、`sites.json`、`ip_blacklist.json`、`ip_whitelist.json`、`url_whitelist.json`、`custom_rules.json`、`region_groups.json`、`rules-overlay.json`），出厂规则在 `/www/server/gmwaf/rules/`。推荐通过控制台修改：控制台写入时会做校验，并原子写入、触发热加载。如果直接编辑文件，保存后执行 `echo "$(date +%s)" > /www/server/gmwaf/conf/.version` 让引擎重新加载；JSON 写错时引擎会继续使用上一份有效配置，并在「系统设置 → 运行状态」里显示配置错误。对内置规则的改动请通过控制台做（记录在 `rules-overlay.json`），不要直接改 `rules/` 下的文件：它们在升级或规则库更新时会被整体替换。
+
+### 规则库更新后，我对规则做的修改会丢吗
+
+不会。您对内置规则的停用、修改、新增保存在 `conf/rules-overlay.json`，规则文件始终保持出厂内容；升级、在线更新、回退都只替换规则文件，改动原样保留。例如您停用了 `xss-004`，更新后 `xss-004` 仍是停用的，即使新版本改了它的正则。想清除改动用「恢复默认」（按分类或全部）。
+
+### 「检查更新」失败怎么办
+
+检查更新需要服务器访问 `gitee.com`（优先）或 `github.com`。两个都不通时（内网、出海线路受限）会提示失败，不影响防护；可以在「系统设置 → 规则库更新」关闭自动检查，或填写自建镜像地址——把公开仓库的 `rules/` 目录整个放到任意 HTTP 服务上即可（目录里要有 `index.json` 和各分类文件）。
+
+### 升级后 `rules/` 目录下的规则文件变了，正常吗
+
+正常。1.6.0 起规则文件随版本整体更新（保留您在线更新过的 `holidays.json` 节假日日历）。旧版本直接改在规则文件里的改动，升级脚本会在替换文件之前自动迁移到 `conf/rules-overlay.json`，升级后规则页仍能看到「已修改」标记。
+
+### 自定义规则选了 Cookie 或 User-Agent 位置，以前一直没有命中
+
+1.6.0 之前的引擎只在 URL、查询参数、请求体三个位置匹配自定义规则，Cookie / User-Agent 位置的自定义规则实际不生效；1.6.0 起生效，并新增「请求头」位置。升级后请检查以前创建的这类规则是否还需要——它们现在会真的拦截。
 
 ## 没有宝塔面板能用吗
 
@@ -245,4 +261,4 @@ GmWaf 不重编译 Nginx、不改站点配置、卸载后 `nginx.conf` 与安装
 - 归属地库仅支持 IPv4。
 - 报表的独立 IP（UV）为近似值：按站点 + 小时在内存中去重，守护进程重启跨小时时可能略少；首次部署只回溯每个访问日志末尾 64 MB。
 - 引擎出问题时放行请求（fail-open），防护会暂时失效，需要关注「引擎错误」计数。
-- 暂不包含规则云端更新、多服务器统一管理；这些在后续版本的计划中（攻击通知为 Pro 功能，已支持）。
+- 规则库更新只从公开仓库或自建镜像下载规则，不含云端策略下发与多服务器统一管理；这些在后续版本的计划中（攻击通知为 Pro 功能，已支持）。

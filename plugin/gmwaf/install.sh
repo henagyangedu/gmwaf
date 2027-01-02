@@ -9,8 +9,9 @@
 #   payload/bin/gmwafd_linux_<arch>               守护进程二进制（amd64 / arm64，按当前机器选择）
 #   payload/data/ip2region_v4.xdb                 IP 归属地库
 # 文件释放与权限修正由 payload/deploy/install-files.sh 完成（与一键安装脚本共用同一份逻辑）：
-# 首次安装全部释放到 /www/server/gmwaf；升级时更新引擎、部署脚本和守护进程，补充新增的规则文件，
-# 已有规则（可能被用户改过）与所有配置保留。面板导入后会把插件目录整体 chmod 600，权限必须由安装脚本修正。
+# 首次安装全部释放到 /www/server/gmwaf；升级时更新引擎、部署脚本、守护进程和规则文件（用户对内置规则的改动保存在
+# conf/rules-overlay.json，升级前由安装脚本把旧版本直接改在规则文件里的改动迁移过去），所有配置保留。
+# 面板导入后会把插件目录整体 chmod 600，权限必须由安装脚本修正。
 BASE=${GMWAF_BASE:-/www/server/gmwaf}
 PLUGIN_DIR=$(cd "$(dirname "$0")" && pwd)
 # 创建的目录和文件不继承面板进程的 umask（实测有面板是 0750），否则 Nginx worker 读不到引擎

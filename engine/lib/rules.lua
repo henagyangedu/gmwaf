@@ -109,4 +109,59 @@ function M.match_custom(rules, scope, haystack)
     return nil
 end
 
+-- 应用用户对内置规则的改动（覆盖层，见 config.lua）。规则文件本身保持出厂内容，升级 / 在线更新时整体替换。
+--   oc.disabled = { id, ... }                      停用的内置规则
+--   oc.edits   = { [id] = { pattern=, level=, desc=, scopes=, enabled= } }   修改内置规则
+--   oc.extra   = { { id=, pattern=, level=, desc=, scopes=, enabled= }, ... } 在本分类下新增的规则
+-- 返回本次发现的无用项（覆盖层里的正则无法编译时：保留原规则并报告，不影响其余规则）
+function M.apply_overlay(c, oc)
+    local bad = {}
+    if not c or type(oc) ~= 'table' then return bad end
+    local byid = {}
+    for i = 1, #c.rules do
+        local r = c.rules[i]
+        byid[r.id] = r
+        if type(oc.disabled) == 'table' then
+            for _, id in ipairs(oc.disabled) do if id == r.id then r.disabled = true end end
+        end
+    end
+    if type(oc.edits) == 'table' then
+        for id, e in pairs(oc.edits) do
+            local r = byid[id]
+            if r and type(e) == 'table' then
+                if type(e.pattern) == 'string' and e.pattern ~= '' and e.pattern ~= r.pat then
+                    local err = M.validate_pattern(e.pattern)
+                    if err then bad[#bad + 1] = { id = id, err = err, pattern = e.pattern } else r.pat = e.pattern end
+                end
+                if type(e.level) == 'number' then
+                    if e.level < 1 then r.level = 1 elseif e.level > 3 then r.level = 3 else r.level = e.level end
+                end
+                if type(e.desc) == 'string' then r.desc = e.desc end
+                if type(e.scopes) == 'table' and #e.scopes > 0 then r.scopes = to_set(e.scopes, c.default_scopes) end
+                if e.enabled == false then r.disabled = true end
+            end
+        end
+    end
+    if type(oc.extra) == 'table' then
+        for _, e in ipairs(oc.extra) do
+            if type(e) == 'table' and type(e.id) == 'string' and e.id ~= '' and not byid[e.id] then
+                local err = M.validate_pattern(e.pattern)
+                if err then
+                    bad[#bad + 1] = { id = e.id, err = err, pattern = e.pattern }
+                else
+                    local level = type(e.level) == 'number' and e.level or 1
+                    if level < 1 or level > 3 then level = 1 end
+                    c.rules[#c.rules + 1] = { id = e.id, pat = e.pattern, level = level, desc = e.desc or '', scopes = to_set(e.scopes, c.default_scopes),
+                        category = c.category, extra = true, disabled = e.enabled == false }
+                end
+            end
+        end
+    end
+    c.count = #c.rules
+    local present = {}
+    for i = 1, #c.rules do for s in pairs(c.rules[i].scopes) do present[s] = true end end
+    c.scopes_present = present
+    return bad
+end
+
 return M

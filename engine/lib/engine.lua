@@ -36,7 +36,7 @@ local s_lower, s_match, s_sub = string.lower, string.match, string.sub
 local ngx_re_match = ngx.re.match
 local ngx_re_find = ngx.re.find
 
-local VERSION = '1.5.0'
+local VERSION = '1.6.0'
 M.VERSION = VERSION
 
 -- 地区限制钩子（由 region 模块通过 set_region 替换；默认恒为允许）
@@ -287,6 +287,12 @@ local function run(cfg)
     if not path_raw then path_raw, query = uri_raw, '' end
     local path = decoder.normalize_path(path_raw)
     ctx.path = path
+    -- 动态分类的 URL 草垛：规范化路径 + 保留空白的解码路径（规范化会去掉空白，"union select" 就成了 "unionselect"）
+    local path_hay = path
+    do
+        local decoded = decoder.decode_path(path_raw)
+        if decoded ~= path then path_hay = path .. '\n' .. decoded end
+    end
 
     -- URL 白名单：跳过规则扫描（仍做 CC）
     local whitelisted = false
@@ -326,26 +332,31 @@ local function run(cfg)
         return false
     end
 
+    -- 查询参数：静态资源后缀的 URL 也检查（JSONP 等接口常以 .js 结尾）
+    local function check_query()
+        if query == '' or not g.inspect.args then return false end
+        local hay, pl = decoder.parse_pairs(query, 512, site.param_wl)
+        if hay == '' then return false end
+        for i = 1, #DYN_CATS do
+            if check_cat(DYN_CATS[i], 'args', hay, pl) then return true end
+        end
+        return check_custom('args', hay, pl)
+    end
+
     if not whitelisted then
         -- 1) 敏感文件/目录：对任何路径都检查
         if check_cat('sensitive', 'url', path) then return ctx.exit_res end
 
-        if not is_static then
+        if is_static then
+            if check_query() then return ctx.exit_res end
+        else
             -- 2) URI 动态分类
             for i = 1, #DYN_CATS do
-                if check_cat(DYN_CATS[i], 'url', path) then return ctx.exit_res end
+                if check_cat(DYN_CATS[i], 'url', path_hay) then return ctx.exit_res end
             end
 
             -- 3) 查询参数
-            if query ~= '' and g.inspect.args then
-                local hay, pl = decoder.parse_pairs(query, 512, site.param_wl)
-                if hay ~= '' then
-                    for i = 1, #DYN_CATS do
-                        if check_cat(DYN_CATS[i], 'args', hay, pl) then return ctx.exit_res end
-                    end
-                    if check_custom('args', hay, pl) then return ctx.exit_res end
-                end
-            end
+            if check_query() then return ctx.exit_res end
 
             -- 4) Cookie
             if g.inspect.cookies then
@@ -356,13 +367,14 @@ local function run(cfg)
                         for i = 1, #DYN_CATS do
                             if check_cat(DYN_CATS[i], 'cookie', hay) then return ctx.exit_res end
                         end
+                        if check_custom('cookie', hay) then return ctx.exit_res end
                     end
                 end
             end
 
             -- 5) 请求体
             if g.inspect.body and method ~= 'GET' and method ~= 'HEAD' and g.inspect.max_body_size > 0 then
-                local body = decoder.read_body(g.inspect.max_body_size)
+                local body = decoder.read_body(g.inspect.max_body_size, { multipart_scan = g.inspect.multipart_scan_size })
                 if body.hay ~= '' then
                     if body.kind == 'multipart' and check_cat('upload', 'body', body.hay) then return ctx.exit_res end
                     for i = 1, #DYN_CATS do
@@ -372,8 +384,27 @@ local function run(cfg)
                 end
             end
 
-            -- 6) 扫描器 / 恶意 UA
-            if ctx.ua ~= '' and check_cat('scanner', 'ua', ctx.ua) then return ctx.exit_res end
+            -- 6) 扫描器 / 恶意 UA（自定义规则也声明了 ua 位置的在这里检查）；其它分类里声明了 ua 位置的规则（如 Log4Shell）同样匹配 UA
+            if ctx.ua ~= '' then
+                if check_cat('scanner', 'ua', ctx.ua) or check_custom('ua', ctx.ua) then return ctx.exit_res end
+                for i = 1, #DYN_CATS do
+                    if check_cat(DYN_CATS[i], 'ua', ctx.ua) then return ctx.exit_res end
+                end
+            end
+
+            -- 6b) 请求头：只匹配声明了 header 位置的规则（JNDI、OGNL 等常藏在自定义头里），Cookie 与 UA 各有独立位置
+            if g.inspect.headers and cfg.header_rules then
+                local hhay = decoder.header_hay(8192)
+                if hhay ~= '' then
+                    for i = 1, #DYN_CATS do
+                        if check_cat(DYN_CATS[i], 'header', hhay) then return ctx.exit_res end
+                    end
+                end
+            end
+            if g.inspect.headers and site.custom and #site.custom > 0 then
+                local hhay = decoder.header_hay(8192)
+                if hhay ~= '' and check_custom('header', hhay) then return ctx.exit_res end
+            end
 
             -- 7) 自定义规则（URL）
             if check_custom('url', path) then return ctx.exit_res end

@@ -138,6 +138,54 @@ def main():
     j = json.loads(r.data)
     check('无效导入包被拒绝', j.get('ok') is False, '-> %s' % j.get('msg'))
 
+    print('== 4d. 规则库 / 覆盖层 / 更新检查')
+    def api(ep, method='GET', data=None):
+        form = {'ep': ep, 'method': method}
+        if data is not None:
+            form['data'] = json.dumps(data, ensure_ascii=False)
+        r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data=form)
+        return json.loads(r.data)
+    j = api('rules')
+    rules_doc = j.get('data') or {}
+    lib = rules_doc.get('library') or {}
+    check('规则库版本 2027.01.02', lib.get('version') == '2027.01.02', '-> %s (%s)' % (lib.get('version'), lib.get('updated')))
+    check('内置规则 206 条', rules_doc.get('total') == 206, '-> %s' % rules_doc.get('total'))
+    edited0 = {x['category']: bool(x.get('edited')) for x in rules_doc.get('categories') or []}
+    check('分类改动标记', len(edited0) == 7 and not any(edited0.values()), '-> %s' % edited0)
+    check('无无效规则', not rules_doc.get('invalid'), '-> %s' % rules_doc.get('invalid'))
+    j = api('rules/library')
+    check('GET rules/library', j.get('ok') is True and j['data'].get('version') == '2027.01.02' and isinstance(j['data'].get('auto_check'), bool), '-> %s' % j.get('msg'))
+    # 覆盖层：停用 sqli-001 → 已修改；写回原值 → 标记清除；按分类恢复默认
+    sqli0 = next((x for x in rules_doc.get('categories') or [] if x['category'] == 'sqli'), None)
+    if sqli0 and not edited0.get('sqli'):
+        orig_rules = sqli0['rules']
+        changed = [dict(x, enabled=False) if x['id'] == 'sqli-001' else x for x in orig_rules]
+        j = api('rules/sqli', 'PUT', {'rules': changed})
+        check('PUT rules/sqli（停用 sqli-001）', j.get('ok') is True and j.get('data', {}).get('edited') is True, '-> %s' % j.get('msg'))
+        j = api('rules')
+        sqli1 = next((x for x in (j.get('data') or {}).get('categories') or [] if x['category'] == 'sqli'), None) or {}
+        check('GET rules 显示已修改且少 1 条启用', sqli1.get('edited') is True and sqli1.get('enabled') == sqli1.get('count', 0) - 1, '-> edited=%s %s/%s' % (sqli1.get('edited'), sqli1.get('enabled'), sqli1.get('count')))
+        j = api('rules/sqli', 'PUT', {'rules': orig_rules})
+        check('PUT rules/sqli（写回原值）', j.get('ok') is True and j.get('data', {}).get('edited') is False, '-> %s' % j.get('msg'))
+        j = api('rules')
+        sqli2 = next((x for x in (j.get('data') or {}).get('categories') or [] if x['category'] == 'sqli'), None) or {}
+        check('写回后改动标记清除', sqli2.get('edited') is False, '-> %s' % sqli2.get('edited'))
+        j = api('rules/sqli', 'PUT', {'rules': orig_rules[:1]})
+        check('删掉其余规则的保存被接受（记为停用）', j.get('ok') is True, '-> %s' % j.get('msg'))
+        j = api('rules/reset', 'POST', {'category': 'sqli'})
+        check('POST rules/reset（分类）', j.get('ok') is True, '-> %s' % j.get('msg'))
+        j = api('rules')
+        sqli3 = next((x for x in (j.get('data') or {}).get('categories') or [] if x['category'] == 'sqli'), None) or {}
+        check('恢复默认后规则数回到 44', sqli3.get('count') == 44 and sqli3.get('edited') is False, '-> %s / edited=%s' % (sqli3.get('count'), sqli3.get('edited')))
+    else:
+        print('       跳过覆盖层往返（sqli 分类已有用户改动）')
+    j = api('simulate/presets')
+    presets = j.get('data') or []
+    jndi = next((p for p in presets if p.get('id') == 'jndi_header'), None)
+    check('模拟用例 26 个且含请求头用例', len(presets) == 26 and bool(jndi and jndi.get('headers')), '-> %d 个' % len(presets))
+    j = api('rules/check', 'POST')
+    print('       检查更新: %s' % ('有新版本 %s' % j['data']['latest'].get('version') if j.get('ok') and j['data'].get('has_update') else ('已是最新 / 检查完成' if j.get('ok') else j.get('msg'))))
+
     print('== 4a. 授权 / Pro 接口（经面板代理）')
     r = c.post('/plugin?action=a&name=gmwaf&s=api', headers=H, data={'ep': 'license/refresh', 'method': 'POST'})
     j = json.loads(r.data)

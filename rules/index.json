@@ -1,3 +1,14 @@
 {
-  "categories": ["sensitive", "sqli", "xss", "rce", "lfi", "scanner", "upload"]
+  "categories": [
+    "sensitive",
+    "sqli",
+    "xss",
+    "rce",
+    "lfi",
+    "scanner",
+    "upload"
+  ],
+  "version": "2027.01.02",
+  "updated": "2027-01-02",
+  "notes": "重新分级（零误报的敏感路径升到等级 1，python-requests 等通用客户端与带日期的备份文件降到等级 3）；新增 XXE、NoSQL、布尔盲注、模板注入、Struts2/ThinkPHP、云元数据地址、Weblogic/OA/中间件/网络设备入口与配置凭据文件规则；Log4Shell 规则覆盖 User-Agent 与请求头。"
 }

@@ -131,6 +131,7 @@ echo "[precheck] 临时实例端口 $PORT"
 chk "正常首页"            200 "$(code "$U/")"
 chk "静态资源(带参数)"    200 "$(code "$U/style.css?v=1.2")"
 chk "ACME 目录放行"       '!'  "$(code "$U/.well-known/acme-challenge/testtoken")"
+chk "正常自定义请求头"    200 "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${H[@]}" -H 'X-Request-Id: 7f3c9a1e-2b4d-4c8e-9a0f-1e2d3c4b5a69' -H 'Referer: https://www.google.com/search?q=widgets' "$U/")"
 chk "SQL注入参数"         403 "$(code "$U/?id=1%27%20union%20select%201,2,3--")"
 chk "XSS 参数"            403 "$(code "$U/?q=%3Cscript%3Ealert(1)%3C/script%3E")"
 chk "敏感目录 .git"       403 "$(code "$U/.git/config")"
@@ -141,8 +142,18 @@ chk "POST 命令注入"       403 "$(curl -s -o /dev/null -m 5 -w '%{http_code}'
 chk "上传 PHP 文件"       403 "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${H[@]}" -F 'file=@/etc/hostname;filename=shell.php' "$U/")"
 chk "中文参数"            '!'  "$(code --get --data-urlencode 'q=中文测试' "$U/")"
 chk "JSON 文本"           '!'  "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${H[@]}" -H 'Content-Type: application/json' -d '{"title":"hello","body":"<p>world</p>"}' "$U/")"
+chk "Log4Shell（请求头）" 403 "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${H[@]}" -H 'X-Api-Version: ${jndi:ldap://127.0.0.1/x}' "$U/")"
+chk "伪造 Content-Type"   403 "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${H[@]}" -H 'Content-Type: image/png' -d '{"cmd":"; cat /etc/passwd"}' "$U/")"
+chk "静态后缀+攻击参数"   403 "$(code "$U/style.css?v=1%27%20union%20select%201")"
+chk "XXE 外部实体"        403 "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${H[@]}" -H 'Content-Type: application/xml' -d '<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><a>&x;</a>' "$U/")"
 BLK=$(curl -s -m 5 "${H[@]}" "$U/.git/config")
 if echo "$BLK" | grep -q '感梦nginx防火墙' && echo "$BLK" | grep -q 'IP'; then chk "阻断页内容" 200 200; else chk "阻断页内容" 200 500; fi
+
+# GMWAF_PRECHECK_HOOK：临时实例还开着时执行外部检查脚本（规则回归语料 deploy/corpus_check.sh），
+# 参数：URL 测试密钥 临时目录 nginx 路径。脚本自己改写临时配置、发送请求并按事件日志核对
+if [ -n "${GMWAF_PRECHECK_HOOK:-}" ]; then
+  bash "$GMWAF_PRECHECK_HOOK" "$U" "$T_SECRET" "$T" "$NGINX" || fail=1
+fi
 
 # 正常 UA + 无测试头（白名单 IP 127.0.0.1 应直接放行）
 chk "白名单 IP 放行"      200 "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$U/")"

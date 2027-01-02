@@ -2,8 +2,8 @@
   "category": "xss",
   "title": "XSS跨站脚本",
   "description": "检测 URL、参数、Cookie、请求体中的跨站脚本攻击特征（script/iframe 标签、事件属性、javascript 伪协议等）。",
-  "prefilter": "<[\\s\\x00-\\x20/]*(script|iframe|img|svg|body|embed|object|applet|video|audio|marquee|details|form|input|meta|link|base|style)|<[a-z][^>]*\\bon[a-z]+\\s*=|javascript[\\s]*:|vbscript[\\s]*:|livescript[\\s]*:|data[\\s]*:[\\s]*text/html|\\bon[a-z]+\\s*=|eval\\s*\\(|expression\\s*\\(|alert\\s*\\(|prompt\\s*\\(|confirm\\s*\\(|document\\.(cookie|location|write|domain|referrer)|window\\.(location|open|name)|fromcharcode|\\.innerhtml|\\.outerhtml|\\-moz\\-binding|behavior\\s*:|url\\s*\\(\\s*(javascript|data)|&#x[0-9a-f]|&#\\d+;?|\\\\x3c|\\\\u003c|%3c",
   "scopes": ["url", "args", "body", "cookie"],
+  "prefilter": "<[\\s\\x00-\\x20/]*(script|iframe|img|svg|body|embed|object|applet|video|audio|marquee|details|form|input|meta|link|base|style)|<[a-z][^>]*\\bon[a-z]+\\s*=|javascript[\\s]*:|vbscript[\\s]*:|livescript[\\s]*:|data[\\s]*:[\\s]*text/html|\\bon[a-z]+\\s*=|eval\\s*\\(|expression\\s*\\(|alert\\s*\\(|prompt\\s*\\(|confirm\\s*\\(|document\\.(cookie|location|write|domain|referrer)|window\\.(location|open|name)|fromcharcode|\\.innerhtml|\\.outerhtml|\\-moz\\-binding|behavior\\s*:|url\\s*\\(\\s*(javascript|data)|&#x[0-9a-f]|&#\\d+;?|\\\\x3c|\\\\u003c|%3c|(redirect|redirect_url|redirect_uri|redirect_to|returnurl|return_url|returnto|next|continue|goto|dest|destination|forward|callback_url|rurl|url_ref|ref_url)=",
   "rules": [
     { "id": "xss-001", "pattern": "<[\\x00-\\x20/]*script[\\x00-\\x20/>.]", "level": 1, "desc": "script 标签" },
     { "id": "xss-002", "pattern": "<[\\x00-\\x20/]*script\\s*\\x00|<[\\x00-\\x20]*script$", "level": 1, "desc": "script 标签（截断/空字节）" },
@@ -32,6 +32,7 @@
     { "id": "xss-025", "pattern": "<[\\x00-\\x20/]*(details|marquee|video|audio|svg|body|iframe|img|div|input|object|style|textarea|select|form|button|a|p|li|td|table|blockquote|pre|hr|h[1-6])\\b[^>]*\\bstyle\\s*=\\s*['\"][^'\"]*expression\\s*\\(", "level": 1, "desc": "expression 样式注入" },
     { "id": "xss-026", "pattern": "<[\\x00-\\x20/]*[a-z]+\\b[^>]*\\bstyle\\s*=\\s*['\"]?[^>]*behavio(u)?r\\s*:\\s*url", "level": 2, "desc": "behavior 样式注入" },
     { "id": "xss-027", "pattern": "<[\\x00-\\x20/]*input[^>]*\\btype\\s*=\\s*['\"]?image[^>]*\\bon[a-z]+", "level": 1, "desc": "input type=image 事件注入" },
-    { "id": "xss-028", "pattern": "<[\\x00-\\x20/]*[a-z]+[^>]*\\bformaction\\s*=\\s*['\"]?\\s*(javascript|data)|<[\\x00-\\x20/]*[a-z]+[^>]*\\b(xlink:href|href)\\s*=\\s*['\"]?\\s*javascript:", "level": 1, "desc": "formaction/xlink 伪协议" }
+    { "id": "xss-028", "pattern": "<[\\x00-\\x20/]*[a-z]+[^>]*\\bformaction\\s*=\\s*['\"]?\\s*(javascript|data)|<[\\x00-\\x20/]*[a-z]+[^>]*\\b(xlink:href|href)\\s*=\\s*['\"]?\\s*javascript:", "level": 1, "desc": "formaction/xlink 伪协议" },
+    { "id": "xss-029", "pattern": "(^|\\n|\\s)(redirect|redirect_url|redirect_uri|redirect_to|returnurl|return_url|returnto|next|continue|goto|dest|destination|forward|callback_url|rurl|url_ref|ref_url)\\s*=\\s*(https?:)?(\\/\\/|%2f%2f)[\\w.-]+", "level": 3, "desc": "开放重定向参数（严格模式）", "since": "2027.01.02" }
   ]
 }

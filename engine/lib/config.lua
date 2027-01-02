@@ -7,6 +7,7 @@
 --   conf/ip_whitelist.json   同上
 --   conf/url_whitelist.json  {"version":1,"items":[{"pattern":"^/\\.well-known/","note":"ACME"}]}
 --   conf/custom_rules.json   {"version":1,"rules":[{"id","name","scope","pattern","action","level","enabled","site"}]}
+--   conf/rules-overlay.json  {"version":1,"categories":{"<分类>":{"disabled":[id],"edits":{id:{pattern,level,desc,scopes}},"extra":[规则]}}}  用户对内置规则的改动
 --   conf/region_groups.json  {"version":1,"groups":[{"id","name","areas":[...]}]}  自定义地区分组（可选，缺省视为没有分组）
 --   rules/<category>.json    内置规则集（见 rules.lua）
 --   rules/holidays.json      法定节假日与调休上班日日历（见 schedule.lua；缺失时只按周网格判断）
@@ -29,7 +30,7 @@ M.rules_dir = os.getenv('GMWAF_RULES_DIR') or (base .. '/rules/')
 local DEFAULT_CATEGORIES = { 'sensitive', 'sqli', 'xss', 'rce', 'lfi', 'scanner', 'upload' }
 local CONFIG_FILES = { 'global.json', 'sites.json', 'ip_blacklist.json', 'ip_whitelist.json', 'url_whitelist.json', 'custom_rules.json' }
 -- 可选配置文件：不存在不算错误（老版本升级后可能还没有这个文件）
-local OPTIONAL_FILES = { 'region_groups.json' }
+local OPTIONAL_FILES = { 'region_groups.json', 'rules-overlay.json' }
 
 local s_gsub, s_lower, s_match = string.gsub, string.lower, string.match
 local t_concat, t_insert, t_sort = table.concat, table.insert, table.sort
@@ -53,7 +54,7 @@ local G_DEFAULTS = {
     block = { status = 403, type = 'html', html = DEFAULT_BLOCK_HTML, redirect_url = '' },
     bypass_hosts = { '127.0.0.1', 'localhost', 'phpmyadmin' },
     trusted_proxies = {},
-    inspect = { args = true, cookies = true, body = true, max_body_size = 1048576,
+    inspect = { args = true, cookies = true, body = true, headers = true, max_body_size = 1048576, multipart_scan_size = 16777216,
         skip_static_ext = { 'css', 'js', 'png', 'jpg', 'jpeg', 'gif', 'ico', 'svg', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'map', 'webp', 'bmp', 'mp4', 'mp3', 'm4v', 'm4a', 'avi', 'mov', 'flv', 'zip', 'gz', 'tgz', 'tar', 'rar', '7z', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'swf', 'apk', 'iso', 'img' } },
     methods = { enabled = false, allowed = { 'GET', 'POST', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'PATCH' } },
     auto_ban = { enabled = true, threshold = 10, window = 60, ban_time = 600 },
@@ -202,6 +203,9 @@ local function load_all()
     if g.block.type ~= 'html' and g.block.type ~= 'redirect' and g.block.type ~= 'close' and g.block.type ~= 'brand' then g.block.type = 'html' end
     g.block.brand = norm_brand(g.block.brand) or {}
     g.inspect.max_body_size = clamp_num(g.inspect.max_body_size, 0, 50 * 1024 * 1024, 1048576)
+    -- 请求头检测（只匹配声明了 header 位置的规则，如 JNDI / OGNL）；大体积 multipart 只提取文件名时最多读取的字节数（0 = 只读前缀）
+    g.inspect.headers = g.inspect.headers ~= false
+    g.inspect.multipart_scan_size = clamp_num(g.inspect.multipart_scan_size, 0, 64 * 1024 * 1024, 16777216)
     g.auto_ban.threshold = clamp_num(g.auto_ban.threshold, 1, 100000, 10)
     g.auto_ban.window = clamp_num(g.auto_ban.window, 1, 86400, 60)
     g.auto_ban.ban_time = clamp_num(g.auto_ban.ban_time, 1, 86400 * 30, 600)
@@ -332,6 +336,19 @@ local function load_all()
         for _, inv in ipairs(c.invalid) do invalid[#invalid + 1] = { id = inv.id, category = cat, err = inv.err, pattern = inv.pattern } end
         categories[cat] = c
     end
+    -- 6b. 用户对内置规则的改动（控制台保存的覆盖层 conf/rules-overlay.json：停用 / 修改 / 新增），规则文件本身保持出厂内容、随版本更新
+    local ov = raw['rules-overlay.json']
+    local ov_cats = type(ov) == 'table' and type(ov.categories) == 'table' and ov.categories or {}
+    for cat, c in pairs(categories) do
+        local oc = ov_cats[cat]
+        if type(oc) == 'table' then
+            for _, inv in ipairs(rules.apply_overlay(c, oc)) do invalid[#invalid + 1] = { id = inv.id, category = cat, err = inv.err, pattern = inv.pattern } end
+        end
+    end
+
+    -- 是否有声明了 header 位置的内置规则（没有就不必构造请求头 haystack）
+    local header_rules = false
+    for _, c in pairs(categories) do if c.scopes_present.header then header_rules = true end end
 
     -- 7. 自定义规则（按站点拆分：site = '*' 或站点名）
     local custom_all = {}
@@ -379,7 +396,7 @@ local function load_all()
     local cfg = {
         global = g, sites = sites, hosts = hosts, unknown_site = nil, secret = secret,
         black_m = black_m, white_m = white_m, trusted_m = trusted_m,
-        url_wl = gwl, categories = categories, cat_order = cat_names, custom_all = custom_all, groups = groups,
+        url_wl = gwl, categories = categories, cat_order = cat_names, custom_all = custom_all, groups = groups, header_rules = header_rules,
         maintain_exempt_m = g.maintain.exempt_m,
         static_ext = to_set(g.inspect.skip_static_ext), bypass_hosts = to_set(g.bypass_hosts),
         param_wl = to_set(g.param_whitelist), calendar = calendar,

@@ -1,9 +1,9 @@
 {
   "category": "sqli",
   "title": "SQL注入",
-  "description": "检测 URL、参数、Cookie、请求体中的 SQL 注入特征（联合查询、报错注入、布尔/时间盲注、堆叠查询等）。",
-  "prefilter": "['\";`]|%27|%22|union[+\\s/%]|select|insert[+\\s/%]+(into|values)|update[+\\s/%]+\\w+[+\\s/%]+set|delete[+\\s/%]+from|drop[+\\s/%]+(table|database)|truncate|information_schema|load_file|outfile|dumpfile|benchmark|sleep[+\\s/%]*\\(|pg_sleep|waitfor|xp_cmdshell|xp_regread|sp_executesql|extractvalue|updatexml|having[+\\s]|@@(version|datadir|basedir|tmpdir|hostname|sql_mode|user)|--|/\\*|\\border[+\\s]+by|\\bgroup[+\\s]+by|\\bfrom[+\\s]+(dual|information_schema|mysql|pg_|sys\\.)|\\bor[+\\s]+['\"0-9]|\\band[+\\s]+['\"0-9]|\\bexists[+\\s/%]*\\(|\\bcast[+\\s/%]*\\(|convert[+\\s/%]*\\(|group_concat|0x[0-9a-f]{8,}|load_extension|\\bif[+\\s/%]*\\(|substring[+\\s/%]*\\(|mid[+\\s/%]*\\(|\\/\\*!",
+  "description": "检测 URL、参数、Cookie、请求体中的 SQL 注入特征（联合查询、报错注入、布尔/时间盲注、堆叠查询、NoSQL 操作符等）。",
   "scopes": ["url", "args", "body", "cookie"],
+  "prefilter": "['\";`]|%27|%22|union[+\\s/%]|select|insert[+\\s/%]+(into|values)|update[+\\s/%]+\\w+[+\\s/%]+set|delete[+\\s/%]+from|drop[+\\s/%]+(table|database)|truncate|information_schema|load_file|outfile|dumpfile|benchmark|sleep[+\\s/%]*\\(|pg_sleep|waitfor|xp_cmdshell|xp_regread|sp_executesql|extractvalue|updatexml|having[+\\s]|@@(version|datadir|basedir|tmpdir|hostname|sql_mode|user)|--|/\\*|\\border[+\\s]+by|\\bgroup[+\\s]+by|\\bfrom[+\\s]+(dual|information_schema|mysql|pg_|sys\\.)|\\bor[+\\s]+['\"0-9]|\\band[+\\s]+['\"0-9]|\\bexists[+\\s/%]*\\(|\\bcast[+\\s/%]*\\(|convert[+\\s/%]*\\(|group_concat|0x[0-9a-f]{8,}|load_extension|\\bif[+\\s/%]*\\(|substring[+\\s/%]*\\(|mid[+\\s/%]*\\(|\\/\\*!|\\b(or|and)[+\\s]*\\(|\\bcase\\s+when|\\$where|\\[\\$|\"\\$(ne|nin|gt|gte|lt|lte|regex|where|exists|mod|expr|all|size|type)\"|\\b(version|database|current_user|current_database|suser_name|db_name)[+\\s]*\\(|[\\^|][+\\s]*\\([+\\s]*select|=\\([+\\s]*select|\\b(or|and)[+\\s]+\\d+[+\\s]*(<|>|!)",
   "rules": [
     { "id": "sqli-001", "pattern": "union[\\s/\\*+]+(all[\\s/\\*+]*)?select", "level": 1, "desc": "联合查询注入 (union select)" },
     { "id": "sqli-002", "pattern": "union(\\s|/\\*.*\\*/|\\+|%20|%2b|%09|%0a|%0d)+select", "level": 1, "desc": "联合查询注入（混淆）" },
@@ -39,6 +39,15 @@
     { "id": "sqli-032", "pattern": "\\bif\\s*\\(\\s*\\d+\\s*=\\s*\\d+\\s*,\\s*sleep|case\\s+when\\s+\\d+\\s*=\\s*\\d+\\s+then", "level": 2, "desc": "条件时间盲注" },
     { "id": "sqli-033", "pattern": "\\b(union|=union|=select|=insert|=update|=delete|=drop)\\b", "level": 3, "desc": "参数值直接为 SQL 关键字" },
     { "id": "sqli-034", "pattern": ";\\s*shutdown\\b|;\\s*(drop|truncate)\\s+database", "level": 1, "desc": "破坏性语句" },
-    { "id": "sqli-035", "pattern": "\\bfrom\\s+(dual|information_schema|mysql\\.|pg_|sys\\.|sqlite_master|msdb\\.)", "level": 2, "desc": "查询系统库/表" }
+    { "id": "sqli-035", "pattern": "\\bfrom\\s+(dual|information_schema|mysql\\.|pg_|sys\\.|sqlite_master|msdb\\.)", "level": 2, "desc": "查询系统库/表" },
+    { "id": "sqli-036", "pattern": "\\b(or|and)\\s+\\d+\\s*(<>|!=|<=|>=|<|>)\\s*\\d+", "level": 2, "desc": "布尔盲注（数字比较）", "since": "2027.01.02" },
+    { "id": "sqli-037", "pattern": "\\)\\s*(or|and)\\s*\\(?\\s*\\d+\\s*=\\s*\\d+|(^|[\\s\\'\"])(or|and)\\s+\\(?\\s*\\'[^\\']*\\'\\s*=\\s*\\'", "level": 2, "desc": "布尔盲注（括号 / 引号闭合）", "since": "2027.01.02" },
+    { "id": "sqli-038", "pattern": "[\\^|-]\\s*\\(\\s*select\\b|\\|\\|\\s*\\(\\s*select\\b|=\\s*\\(\\s*select\\b", "level": 2, "desc": "子查询作为表达式", "since": "2027.01.02" },
+    { "id": "sqli-039", "pattern": "\\b(select|substring|substr|ascii|ord|char_length|length)\\s*\\(\\s*(version|database|user|schema|current_user|current_database|suser_name|db_name|sys\\.databases)\\s*\\(|\\b(version|database|current_user|current_database|suser_name|db_name)\\s*\\(\\s*\\)\\s*[,\\)=\\s-]", "level": 2, "desc": "探测数据库版本 / 用户 / 库名", "since": "2027.01.02" },
+    { "id": "sqli-040", "pattern": "\\bcase\\s+when\\s*\\(\\s*\\d+\\s*=\\s*\\d+|\\bcase\\s+when\\s+\\'[^\\']*\\'\\s*=\\s*\\'", "level": 2, "desc": "条件盲注 CASE WHEN", "since": "2027.01.02" },
+    { "id": "sqli-041", "pattern": "\\bcase\\s+when\\b[^\\n]{0,120}\\bthen\\b[^\\n]{0,120}\\b(end|else)\\b", "level": 3, "desc": "CASE WHEN 语句片段（严格模式）", "since": "2027.01.02" },
+    { "id": "sqli-042", "pattern": "\\$where[\"']?\\s*[:=]", "level": 2, "desc": "NoSQL $where 注入", "ref": "MongoDB $where 可执行脚本", "since": "2027.01.02" },
+    { "id": "sqli-043", "pattern": "\\[\\s*\\$(ne|nin|gt|gte|lt|lte|regex|where|exists|mod|all|size|type)\\s*\\]", "level": 2, "desc": "NoSQL 查询串操作符注入", "since": "2027.01.02" },
+    { "id": "sqli-044", "pattern": "\"\\$(ne|nin|gt|gte|lt|lte|regex|where|exists|mod|expr)\"\\s*:\\s*(null|\"\"|true|false|1|0|\\{|\\[|\"\\$|\"\\^)", "level": 3, "desc": "NoSQL JSON 操作符（严格模式）", "since": "2027.01.02" }
   ]
 }

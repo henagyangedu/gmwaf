@@ -98,14 +98,19 @@ end
 -- 路径规范化：解码两层、实体解码、折叠 // 与 /./、解析 ../
 -- 返回 decoded_path
 -- ---------------------------------------------------------------------
-function M.normalize_path(path)
+-- 只解码（保留空白与控制字符）：动态分类的 URL 草垛用它，否则 "union select" 之间的空格在规范化时被去掉
+function M.decode_path(path)
     if type(path) ~= 'string' or path == '' then return '/' end
     local p = util.html_unescape(util.url_decode(path, false))
     if s_find(p, '%', 1, true) or s_find(p, '&#', 1, true) or s_find(p, '%u', 1, true) then
         local p2 = util.html_unescape(util.url_decode(p, false))
         if p2 ~= p then p = p2 end
     end
-    p = s_gsub(p, '\\', '/')
+    return s_gsub(p, '\\', '/')
+end
+
+function M.normalize_path(path)
+    local p = M.decode_path(path)
     -- 去掉控制字符与空白（攻击者常用换行/空格绕过）
     p = s_gsub(p, '[%c%s]', '')
     -- 解析 . 与 .. 段
@@ -138,8 +143,40 @@ end
 
 local BINARY_CT = { ['application/octet-stream'] = true, ['image/'] = true, ['video/'] = true, ['audio/'] = true, ['font/'] = true, ['multipart/byteranges'] = true }
 
-function M.read_body(max_size)
-    local info = { hay = '', filenames = {}, truncated = false, size = 0, kind = 'none' }
+-- 内容是否像文本（没有 NUL、控制字符很少）：Content-Type 声称是图片 / 压缩包，但内容是 JSON / 表单 / 脚本时仍要扫描
+local function looks_text(s)
+    local n = #s
+    if n == 0 then return false end
+    if n > 256 then s = s_sub(s, 1, 256); n = 256 end
+    local ctrl = 0
+    for i = 1, n do
+        local b = s_byte(s, i)
+        if b == 0 then return false end
+        if b < 32 and b ~= 9 and b ~= 10 and b ~= 13 and b ~= 12 then ctrl = ctrl + 1 end
+    end
+    return ctrl * 20 <= n
+end
+
+-- 从一段 multipart 内容里提取所有 filename="..." / filename='...'（含转义引号），返回去重后的名字列表
+local function extract_filenames(data, names, seen)
+    for name in s_gmatch(data, '[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*"([^"]*)"') do
+        name = s_gsub(name, '\\(.)', '%1')
+        if not seen[name] then seen[name] = true; names[#names + 1] = name end
+    end
+    for name in s_gmatch(data, "[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*'([^']*)'") do
+        if not seen[name] then seen[name] = true; names[#names + 1] = name end
+    end
+    return names
+end
+
+-- 读取并解析请求体。返回 body_info：
+--   { hay=string, filenames={...}, truncated=bool, size=number, kind='form'|'multipart'|'text'|'binary'|'none', sniffed=bool }
+-- 任何内部错误都退化为不扫描（fail-open）。
+--   opts.multipart_scan：大体积 multipart（超过 max_size）继续在各分段头里找文件名的最多字节数（0 = 只看前缀）
+function M.read_body(max_size, opts)
+    local info = { hay = '', filenames = {}, truncated = false, size = 0, kind = 'none', sniffed = false }
+    opts = opts or {}
+    local mp_scan = tonumber(opts.multipart_scan) or 0
     local method = ngx.req.get_method()
     if method ~= 'POST' and method ~= 'PUT' and method ~= 'PATCH' and method ~= 'DELETE' then return info end
 
@@ -147,19 +184,26 @@ function M.read_body(max_size)
     local ct = headers['content-type'] or ''
     ct = s_lower(ct)
     if ct == '' then return info end
-    for prefix in pairs(BINARY_CT) do
-        if #prefix > 0 and s_sub(ct, 1, #prefix) == prefix then info.kind = 'binary'; return info end
-    end
-
     local cl = tonumber(headers['content-length']) or 0
     info.size = cl
     local is_form = s_sub(ct, 1, 33) == 'application/x-www-form-urlencoded'
     local is_multipart = s_sub(ct, 1, 19) == 'multipart/form-data'
+    -- skipped：按 Content-Type 不打算扫描（图片 / 视频 / 压缩包 / JS 等）。小体积请求体会先嗅探，内容像文本就照常扫描，
+    -- 否则伪造一个 Content-Type 就能跳过请求体检测
+    local skipped = false
     if not (is_form or is_multipart) then
-        -- 文本类：json / xml / text / x-www-form 类似类型
-        if not (s_sub(ct, 1, 12) == 'application/' or s_sub(ct, 1, 5) == 'text/') then return info end
-        if s_find(ct, 'pdf', 1, true) or s_find(ct, 'zip', 1, true) or s_find(ct, 'javascript', 1, true) then return info end
-        info.kind = 'text'
+        if s_sub(ct, 1, 12) == 'application/' or s_sub(ct, 1, 5) == 'text/' then
+            if s_find(ct, 'pdf', 1, true) or s_find(ct, 'zip', 1, true) or s_find(ct, 'javascript', 1, true) then skipped = true end
+            info.kind = 'text'
+        else
+            local binary = false
+            for prefix in pairs(BINARY_CT) do
+                if #prefix > 0 and s_sub(ct, 1, #prefix) == prefix then binary = true; break end
+            end
+            if not binary then return info end
+            skipped = true; info.kind = 'binary'
+        end
+        if skipped and cl > max_size then return info end
     else
         info.kind = is_multipart and 'multipart' or 'form'
     end
@@ -168,16 +212,29 @@ function M.read_body(max_size)
     local ok = pcall(ngx.req.read_body)
     if not ok then info.truncated = true; return info end
     local data = ngx.req.get_body_data()
+    local big, fpath = nil, nil
     if not data then
-        local fpath = ngx.req.get_body_file()
+        fpath = ngx.req.get_body_file()
         if not fpath then return info end
         data = read_body_file_prefix(fpath, max_size)
         if data and cl > max_size then info.truncated = true end
     elseif #data > max_size then
+        big = data
         data = s_sub(data, 1, max_size)
         info.truncated = true
     end
     if not data or data == '' then return info end
+
+    if skipped then
+        -- 嗅探：内容像文本就按文本 / 表单处理，否则真的当二进制跳过
+        if not looks_text(data) then return info end
+        info.sniffed = true
+        if s_find(ct, 'x-www-form-urlencoded', 1, true) or (not s_find(data, '{', 1, true) and s_match(data, '^[^&=\r\n]{1,256}=[^\r\n]*')) then
+            info.kind = 'form'
+        else
+            info.kind = 'text'
+        end
+    end
 
     if info.kind == 'form' then
         info.hay = M.parse_pairs(data, 512, nil)
@@ -185,13 +242,30 @@ function M.read_body(max_size)
     end
 
     if info.kind == 'multipart' then
-        -- 提取所有 filename="..."（含转义引号），并限制正文扫描长度
-        local names = {}
-        for name in s_gmatch(data, '[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*"([^"]*)"') do
-            names[#names + 1] = s_gsub(name, '\\(.)', '%1')
-        end
-        for name in s_gmatch(data, "[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*'([^']*)'") do
-            names[#names + 1] = name
+        local names, seen = {}, {}
+        extract_filenames(data, names, seen)
+        -- 超过 max_size 的 multipart：前缀里可能没有文件分段，在内存里的完整数据或临时文件里继续找文件名
+        if mp_scan > 0 and (big or fpath) then
+            local limit = mp_scan
+            if big then
+                extract_filenames(s_sub(big, 1, limit), names, seen)
+            else
+                local f = io.open(fpath, 'rb')
+                if f then
+                    -- 分块读取，块之间保留 512 字节重叠，跨块的 filename= 不会漏掉；去重由 seen 保证
+                    local consumed, chunk_size, overlap = 0, 65536, 512
+                    while consumed < limit do
+                        local back = consumed > 0 and overlap or 0
+                        if not f:seek('set', consumed - back) then break end
+                        local chunk = f:read(chunk_size + back)
+                        if not chunk or chunk == '' then break end
+                        extract_filenames(chunk, names, seen)
+                        consumed = consumed - back + #chunk
+                        if #chunk < chunk_size + back then break end
+                    end
+                    f:close()
+                end
+            end
         end
         info.filenames = names
         local lines = {}
@@ -217,6 +291,33 @@ function M.read_body(max_size)
         info.hay = text
     end
     return info
+end
+
+-- ---------------------------------------------------------------------
+-- 请求头 → haystack（每行 "名称: 值"，值做 URL / 实体解码）。Cookie 与 User-Agent 各有独立位置，不在此列。
+-- 只用于声明了 header 位置的规则（JNDI、OGNL 等常藏在自定义头里）。任何错误退化为空（不检测）。
+-- ---------------------------------------------------------------------
+function M.header_hay(max_bytes)
+    local ok, headers = pcall(ngx.req.get_headers)
+    if not ok or type(headers) ~= 'table' then return '' end
+    local lines, total = {}, 0
+    for k, v in pairs(headers) do
+        -- ngx.req.get_headers() 的键是小写 + 下划线（user_agent），统一写成带连字符的形式
+        local lk = s_gsub(s_lower(tostring(k)), '_', '-')
+        if lk ~= 'cookie' and lk ~= 'user-agent' and lk ~= 'x-gmwaf-test' then
+            local vals = type(v) == 'table' and v or { v }
+            for _, val in ipairs(vals) do
+                local sv = tostring(val)
+                if sv ~= '' then
+                    local line = lk .. ': ' .. util.html_unescape(util.url_decode(sv, false))
+                    total = total + #line
+                    lines[#lines + 1] = line
+                end
+            end
+        end
+        if total > max_bytes then break end
+    end
+    return t_concat(lines, '\n')
 end
 
 return M
