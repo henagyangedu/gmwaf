@@ -2,6 +2,14 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.7.1（2027-01-02）
+
+### 修复
+
+- **部分宝塔 Nginx 上安装时预检失败（所有请求返回 000、worker 反复 "exited on signal 11"）**：这些 Nginx 的编译版本（nginx 1.22 + LuaJIT 2.0.4，2024 年的编译脚本）在 `init_worker_by_lua` 阶段执行任何 Lua 代码都会让 worker 段错误退出，与代码内容无关；请求阶段的 Lua、共享字典和定时器都正常。1.7.1 起引擎不再使用 `init_worker_by_lua` 钩子，改为每个 worker 在**第一个请求到达时**完成初始化（事件刷盘与心跳定时器、地区限制模块、规则预热），Nginx 配置片段里只剩 `init_by_lua_file` 与 `access_by_lua_file`。升级到 1.7.1 时安装脚本会自动替换配置片段。
+- 心跳（`run/runtime.json`）不再固定由 worker 0 写：哪个 worker 先处理请求就由它负责，它退出后由其它 worker 接管。没有请求的 worker 不初始化，也没有事件需要刷盘。
+- 预检遇到 worker 反复崩溃时直接给出结论（该 Nginx 的 Lua 模块不稳定）和建议，不再只列出 20 条 "期望 200 得到 000"。
+
 ## 1.7.0（2027-01-02）
 
 ### 新增

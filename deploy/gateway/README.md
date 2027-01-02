@@ -25,7 +25,7 @@ bash /www/server/gmwaf/deploy/gateway/gateway-test.sh
 
 | 难点 | 结论 |
 |---|---|
-| 引擎加载 | 独立实例必须带上 `deploy/nginx-waf.conf` 的四个钩子（`lua_shared_dict waf_*`、`init_by_lua_file`、`init_worker_by_lua_file`、`access_by_lua_file`）和主配置的 `lua_package_path`（resty.core 是硬依赖）。漏掉 `init_by_lua_file` 时引擎不会写心跳、也不拦截 |
+| 引擎加载 | 独立实例必须带上 `deploy/nginx-waf.conf` 的三个钩子（`lua_shared_dict waf_*`、`init_by_lua_file`、`access_by_lua_file`；worker 初始化在首个请求时进行，不配 `init_worker_by_lua_file`）和主配置的 `lua_package_path`（resty.core 是硬依赖）。漏掉 `init_by_lua_file` 时引擎不会写心跳、也不拦截 |
 | HTTP → HTTPS 跳转 | 面板站点的跳转按 `$server_port != 443` 判断，**HTTPS 流量必须转到 `https://127.0.0.1:443`（带 SNI）**，转到 80 端口会形成 301 死循环；HTTP 流量转到 80 由站点自己决定跳转（ACME `/.well-known/` 验证因此仍能走通） |
 | 证书 | 直接引用 `/www/server/panel/vhost/cert/<站点>/fullchain.pem`：nginx 主进程以 root 读取，worker 不需要目录权限。面板续签后写的是同一路径，**需要 reload 网关实例**（可由 systemd timer 每日 reload 或监听文件变化）。无证书的站点只开 HTTP；默认 server 借用第一个站点的证书，未纳管域名由引擎处理后直接 444 |
 | 真实访客 IP | 网关里引擎看到的就是真实连接地址（NAT / 云主机下即公网来源）。后端站点默认只看到 127.0.0.1，需要在后端 nginx 的 `http{}` 加 `set_real_ip_from 127.0.0.1; real_ip_header X-Forwarded-For; real_ip_recursive on;`（宝塔：`/www/server/nginx/conf/nginx.conf`）。网关用 `proxy_set_header X-Forwarded-For $remote_addr` **覆盖**而不是追加：实测客户端伪造的 `X-Forwarded-For: 203.0.113.9` 到后端仍是 127.0.0.1。若网关前面还有 CDN，来源 IP 的还原交给引擎的"可信代理"设置，后端日志里会是 CDN 节点地址 |

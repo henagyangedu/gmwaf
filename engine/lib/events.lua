@@ -2,7 +2,7 @@
 --
 -- 事件由请求阶段写入共享字典队列（非阻塞），由每个 worker 的定时器抢锁后批量
 -- 刷入 /www/server/gmwaf/logs/events/YYYYMMDD.jsonl，供 gmwafd 守护进程摄取。
--- worker 0 每 2 秒写一次 /www/server/gmwaf/run/runtime.json（心跳 + 统计 + 当前封禁）。
+-- 持有租约的 worker 每 2 秒写一次 /www/server/gmwaf/run/runtime.json（心跳 + 统计 + 当前封禁）。
 
 local M = {}
 
@@ -19,7 +19,7 @@ local LOG_DIR = WAF_LOG_DIR or (base .. '/logs/events/')
 local RUN_DIR = WAF_RUN_DIR or (base .. '/run/')
 local t_concat = table.concat
 
-M.VERSION = '1.7.0'
+M.VERSION = '1.7.1'
 M.LOG_DIR = LOG_DIR
 M.RUN_DIR = RUN_DIR
 
@@ -159,8 +159,13 @@ local function flush_tick(premature)
 end
 
 -- ---------------------------------------------------------------------
--- 定时器：心跳（仅 worker 0）
+-- 定时器：心跳
+-- worker 的初始化不在固定阶段进行（见 worker_init.lua），所以心跳不再固定由 worker 0 写，而是用共享字典里的
+-- 租约选出一个已初始化的 worker 负责：谁先初始化谁拿到租约，每次心跳续期；负责的 worker 退出后租约到期，
+-- 其它已初始化的 worker 在下一次心跳时接管。runtime.json 的内容全部来自共享字典，与由哪个 worker 写无关。
 -- ---------------------------------------------------------------------
+local HB_LEASE = 15 -- 秒
+
 local function atomic_write(path, body)
     local tmp = path .. '.tmp.' .. ngx.worker.pid()
     local f = io.open(tmp, 'wb')
@@ -176,39 +181,54 @@ local function atomic_write(path, body)
     return true
 end
 
+local function heartbeat_owner()
+    local L = ngx.shared.waf_lock
+    if not L then return true end
+    local pid = ngx.worker.pid()
+    if L:get('hb_owner') == pid then
+        L:set('hb_owner', pid, HB_LEASE)
+        return true
+    end
+    -- add 只在键不存在（租约已过期）时成功；已存在时返回 false（更早的版本返回 nil），按真值判断
+    return L:add('hb_owner', pid, HB_LEASE) and true or false
+end
+
 local function heartbeat_tick(premature)
     if premature then return end
-    local ok, err = pcall(function()
-        local cfg = config.get()
-        local workers = ngx.worker.count()
-        local pids = ngx.worker.pids()
-        local by_cat = {}
-        for _, cat in ipairs({ 'sensitive', 'sqli', 'xss', 'rce', 'lfi', 'scanner', 'upload', 'custom', 'cc', 'ip_black', 'method', 'region', 'schedule', 'captcha', 'challenge' }) do
-            by_cat[cat] = M.stat_get('cat:' .. cat)
-        end
-        local rt = {
-            ts = util.now(), version = M.VERSION, workers = workers, pids = pids,
-            config_loaded_at = cfg and cfg.loaded_at or 0, config_errors = cfg and cfg.errors or { 'config unavailable' },
-            invalid_rules = cfg and cfg.invalid or {}, config_reload = config.reloads(), last_errors = M.last_errors(),
-            stats = {
-                requests = M.stat_get('requests'), blocked = M.stat_get('blocked'), observe = M.stat_get('observe'),
-                maintain = M.stat_get('maintain'),
-                banned_hits = M.stat_get('banned_hits'), bans = M.stat_get('bans'), whitelisted = M.stat_get('whitelisted'),
-                errors = M.stat_get('errors'), evt_dropped = M.stat_get('evt_dropped'), flush_errors = M.stat_get('flush_errors'),
-                evt_written = M.stat_get('evt_written'), evt_queue = E and E:llen('q') or -1,
-                by_cat = by_cat,
-            },
-            bans = cc.list_bans(),
-            lua = jit and jit.version or _VERSION, ngx_lua_version = ngx.config.ngx_lua_version,
-        }
-        atomic_write(RUN_DIR .. 'runtime.json', json.encode(rt))
-    end)
-    if not ok then M.set_last('engine', 'heartbeat', err); ngx.log(ngx.ERR, '[gmwaf] heartbeat error: ', tostring(err)) end
+    if heartbeat_owner() then
+        local ok, err = pcall(function()
+            local cfg = config.get()
+            local workers = ngx.worker.count()
+            -- ngx.worker.pids 在较老的 ngx_lua 里没有（0.10.13 及之前的部分版本），没有就给空表
+            local pids = ngx.worker.pids and ngx.worker.pids() or {}
+            local by_cat = {}
+            for _, cat in ipairs({ 'sensitive', 'sqli', 'xss', 'rce', 'lfi', 'scanner', 'upload', 'custom', 'cc', 'ip_black', 'method', 'region', 'schedule', 'captcha', 'challenge' }) do
+                by_cat[cat] = M.stat_get('cat:' .. cat)
+            end
+            local rt = {
+                ts = util.now(), version = M.VERSION, workers = workers, pids = pids,
+                config_loaded_at = cfg and cfg.loaded_at or 0, config_errors = cfg and cfg.errors or { 'config unavailable' },
+                invalid_rules = cfg and cfg.invalid or {}, config_reload = config.reloads(), last_errors = M.last_errors(),
+                stats = {
+                    requests = M.stat_get('requests'), blocked = M.stat_get('blocked'), observe = M.stat_get('observe'),
+                    maintain = M.stat_get('maintain'),
+                    banned_hits = M.stat_get('banned_hits'), bans = M.stat_get('bans'), whitelisted = M.stat_get('whitelisted'),
+                    errors = M.stat_get('errors'), evt_dropped = M.stat_get('evt_dropped'), flush_errors = M.stat_get('flush_errors'),
+                    evt_written = M.stat_get('evt_written'), evt_queue = E and E:llen('q') or -1,
+                    by_cat = by_cat,
+                },
+                bans = cc.list_bans(),
+                lua = jit and jit.version or _VERSION, ngx_lua_version = ngx.config.ngx_lua_version,
+            }
+            atomic_write(RUN_DIR .. 'runtime.json', json.encode(rt))
+        end)
+        if not ok then M.set_last('engine', 'heartbeat', err); ngx.log(ngx.ERR, '[gmwaf] heartbeat error: ', tostring(err)) end
+    end
     local ok2, err2 = ngx.timer.at(2, heartbeat_tick)
     if not ok2 then M.set_last('engine', 'heartbeat timer', err2); ngx.log(ngx.ERR, '[gmwaf] cannot reschedule heartbeat timer: ', tostring(err2)) end
 end
 
--- 在 init_worker 阶段调用
+-- 在该 worker 的首个请求到达时调用（worker_init.lua）
 function M.start()
     ensure_dir(LOG_DIR)
     ensure_dir(RUN_DIR)
@@ -219,10 +239,9 @@ function M.start()
     end
     local ok, err = ngx.timer.at(0.5, flush_tick)
     if not ok then ngx.log(ngx.ERR, '[gmwaf] cannot create flush timer: ', tostring(err)) end
-    if ngx.worker.id() == 0 then
-        local ok2, err2 = ngx.timer.at(1, heartbeat_tick)
-        if not ok2 then ngx.log(ngx.ERR, '[gmwaf] cannot create heartbeat timer: ', tostring(err2)) end
-    end
+    -- 心跳：每个已初始化的 worker 都起定时器，由租约决定由谁写（见 heartbeat_owner）
+    local ok2, err2 = ngx.timer.at(1, heartbeat_tick)
+    if not ok2 then ngx.log(ngx.ERR, '[gmwaf] cannot create heartbeat timer: ', tostring(err2)) end
 end
 
 return M

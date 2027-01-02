@@ -1,7 +1,7 @@
 # GmWaf · 感梦nginx防火墙
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.7.0-green.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-1.7.1-green.svg)](VERSION)
 
 **自研的 Nginx-Lua 网站防火墙（WAF）**：直接运行在现有 Nginx 的 `access` 阶段，不重编译 Nginx、不改站点配置、随时可卸载回滚。可作为宝塔面板插件使用，也可以在任意带 `ngx_lua` 的 Nginx / OpenResty 上一键安装。
 
@@ -60,7 +60,7 @@ curl -fsSL https://gitee.com/lyhcms/gmwaf/raw/master/install.sh | bash
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf gmwaf-1.7.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
+tar -xzf gmwaf-1.7.1-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 ```
 
 ### 安装后
@@ -99,7 +99,7 @@ tar -xzf gmwaf-1.7.0-linux-amd64.tar.gz && cd gmwaf && bash install.sh
 
 ```
 install.sh          一键安装脚本（也是离线包内的安装入口）
-engine/             Lua 引擎（init.lua / init_worker.lua / access.lua + lib/）
+engine/             Lua 引擎（init.lua / access.lua + lib/，含 worker_init.lua）
 rules/              内置规则（7 类 206 条）
 deploy/             nginx 片段、install.sh / uninstall.sh / precheck.sh / smoke_live.sh、systemd 单元、默认配置
 plugin/gmwaf/       宝塔面板插件壳（info.json、gmwaf_main.py、index.html、install.sh、图标）

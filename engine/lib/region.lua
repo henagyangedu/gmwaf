@@ -376,7 +376,7 @@ function M.check(cfg, ip_addr, site)
     return true, '', ''
 end
 
--- 在 init_worker 阶段挂接到引擎
+-- 在 worker 初始化时挂接到引擎（worker_init.lua）
 function M.install(engine)
     engine.set_region(M.enabled, M.check)
     -- 预热：配置中已启用地区限制时立即加载 IP 库，避免首个请求承担加载开销

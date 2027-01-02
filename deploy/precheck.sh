@@ -168,6 +168,14 @@ if grep -qE 'init_by_lua error|init_worker_by_lua error|access_by_lua\([^)]*\) e
   grep -E 'init_by_lua error|init_worker_by_lua error|access_by_lua\([^)]*\) error|\[gmwaf\]|cannot|failed to load' "$T/logs/error.log" | head -20 | sed 's/^/    /'
   fail=1
 fi
+# worker 反复崩溃（段错误等）：表现为所有请求返回 000。引擎本身出错只会报 Lua 错误，不会让 worker 崩溃，
+# 所以这里是该 Nginx 的 Lua 模块（ngx_lua / LuaJIT 编译版本）不稳定
+CRASHES=$(grep -cE 'worker process [0-9]+ exited on signal (4|6|7|11)' "$T/logs/error.log" 2>/dev/null || true)
+if [ "${CRASHES:-0}" -gt 0 ]; then
+  echo "  FAIL 临时实例的 worker 崩溃 ${CRASHES} 次（$("$NGINX" -v 2>&1 | head -1)）：该 Nginx 的 Lua 模块（ngx_lua / LuaJIT）在这个环境里不稳定"
+  echo "       建议：在面板里重新安装 / 编译 Nginx（或改用 OpenResty）后再安装本软件"
+  fail=1
+fi
 if [ -f "$T/run/runtime.json" ]; then
   python3 - "$T/run/runtime.json" <<'PY' || fail=1
 import json, sys

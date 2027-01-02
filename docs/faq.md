@@ -12,6 +12,7 @@
 | `failed to load the 'resty.core' module` | ngx_lua ≥ 0.10.16 要求 `lua-resty-core` 库，但 Nginx 的 `lua_package_path` 里找不到 | 宝塔 Nginx 与 OpenResty 自带这两个库，安装脚本发现 Nginx 配置里没有 `lua_package_path` 时（较老的宝塔 Nginx 模板没有这一行）会自动在自己的区块里补上库路径，一般不会出现此问题；仍出现说明库里确实没有：安装 `lua-resty-core` 与 `lua-resty-lrucache`，并在 `nginx.conf` 的 `lua_package_path` 中加入它们的路径 |
 | `临时 nginx 启动失败` 且日志为空 | 候选端口 18999～18995 都被占用，或临时目录无法创建 | 释放端口后重试；`nginx -V` 查看编译参数是否正常 |
 | `[precheck] 错误日志中出现引擎错误` | 规则文件或配置文件损坏（常见于手动编辑过） | 把 `/www/server/gmwaf/rules-orig/` 里的文件复制回 `rules/`，或执行 `bash /www/server/gmwaf/deploy/precheck.sh` 查看具体错误 |
+| 所有请求 `-> 000`，并有 `临时实例的 worker 崩溃 N 次` | 该 Nginx 的 Lua 模块（ngx_lua / LuaJIT 的编译版本）在这台机器上不稳定，worker 一执行 Lua 就段错误退出。1.7.1 起引擎已不再使用会触发这一问题的 `init_worker_by_lua` 钩子，用 1.7.1 及以上版本安装即可；仍出现说明该 Nginx 连请求阶段的 Lua 也不稳定 | 在面板里重新安装 / 编译 Nginx（或改用 OpenResty）后再安装本软件 |
 
 也可以单独运行预检查看完整输出：
 

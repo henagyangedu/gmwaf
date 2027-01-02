@@ -1,21 +1,11 @@
--- gmwaf :: init_worker.lua  (nginx init_worker_by_lua_file，每个 worker 启动时执行)
+-- gmwaf :: init_worker.lua  兼容入口（nginx init_worker_by_lua_file）
+--
+-- 1.7.1 起 worker 初始化改在该 worker 的首个请求到达时进行（engine/lib/worker_init.lua，由 access.lua 调用），
+-- nginx 配置片段里不再有 init_worker_by_lua_file。旧配置还引用本文件时（例如升级脚本修补 nginx.conf 之前）
+-- 在这里做同样的事；worker_init.lua 保证每个 worker 只执行一次，所以两种方式并存也安全。
 
 local ok, err = pcall(function()
-    math.randomseed(math.floor(ngx.now() * 1e6) + ngx.worker.pid())
-    local events = require('events')
-    events.start()
-    -- 可选模块：地区限制（文件存在才加载）
-    local base = WAF_BASE or '/www/server/gmwaf'
-    local has_region = false
-    local f = io.open(base .. '/engine/lib/region.lua', 'rb')
-    if f then f:close(); has_region = true end
-    if has_region then
-        local engine = require('engine')
-        local region = require('region')
-        region.install(engine)
-    end
-    -- 预热规则引擎（编译正则），避免首个请求承担加载开销
-    require('engine')
+    require('worker_init').run()
 end)
 if not ok then
     ngx.log(ngx.ERR, '[gmwaf] init_worker error: ', tostring(err))
