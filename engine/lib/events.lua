@@ -19,7 +19,7 @@ local LOG_DIR = WAF_LOG_DIR or (base .. '/logs/events/')
 local RUN_DIR = WAF_RUN_DIR or (base .. '/run/')
 local t_concat = table.concat
 
-M.VERSION = '1.8.0'
+M.VERSION = '1.8.1'
 M.LOG_DIR = LOG_DIR
 M.RUN_DIR = RUN_DIR
 

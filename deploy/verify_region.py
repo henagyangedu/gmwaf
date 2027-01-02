@@ -131,6 +131,11 @@ def main():
         check('deny 国外 放行 223.5.5.5(中国)', st == 200, '-> %s' % st)
         st, body = hit(host, '8.8.8.8', path='/?id=1%27%20union%20select%201,2,3--')[0]
         check('地区限制先于规则检测：被地区拒绝的攻击请求按地区处理（403 地区页）', st == 403 and '地区' in body, '-> %s' % st)
+        # 1.8.1：可信代理取 X-Forwarded-For 从右往左跳过可信代理。代理追加式转发时左侧是客户端自带的值，可以伪造
+        st, body = hit(host, '223.5.5.5, 8.8.8.8')[0]
+        check('可信代理从右侧取客户端 IP：伪造的左侧地址（国内）不能绕过地区限制', st == 403, '-> %s' % st)
+        st, body = hit(host, '8.8.8.8, 223.5.5.5')[0]
+        check('可信代理从右侧取客户端 IP：右侧为真实地址（国内）时放行', st == 200, '-> %s' % st)
 
         print('== 白名单模式：allow 中国 / 国内')
         apply({'enabled': True, 'mode': 'allow', 'areas': ['中国']})

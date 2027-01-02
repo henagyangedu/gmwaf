@@ -656,6 +656,20 @@ do
         function(cfg) return cfg.region_on == true end,
         function(cfg, ip) if ip == '8.8.8.8' then return false, 'raw-region', '国外' end return true, '', '' end)
 
+    -- 可信代理：X-Forwarded-For 从右往左跳过可信代理（最左边的值可被客户端伪造，不能直接采信）
+    local tm = ip.build_matcher({ '10.0.0.1' })
+    local tnow = os.time()
+    eq(engine.pick_client_ip('1.2.3.4', tm, tnow), '1.2.3.4', 'xff single address')
+    eq(engine.pick_client_ip('spoofed, 203.0.113.9', empty, tnow), '203.0.113.9', 'xff rightmost when no proxy trusted')
+    eq(engine.pick_client_ip('1.2.3.4, 203.0.113.9, 10.0.0.1', tm, tnow), '203.0.113.9', 'xff skips trusted proxy, ignores spoofed left entry')
+    eq(engine.pick_client_ip('1.2.3.4, 203.0.113.9, 10.0.0.1, 10.0.0.1', tm, tnow), '203.0.113.9', 'xff skips several trusted proxies')
+    eq(engine.pick_client_ip('10.0.0.1, 10.0.0.1', tm, tnow), '10.0.0.1', 'xff all trusted -> leftmost')
+    eq(engine.pick_client_ip('unknown, 203.0.113.9', tm, tnow), '203.0.113.9', 'xff invalid entries skipped')
+    eq(engine.pick_client_ip('2001:db8::1, 203.0.113.9', tm, tnow), '203.0.113.9', 'xff ipv6 entry accepted')
+    eq(engine.pick_client_ip('', tm, tnow), nil, 'xff empty')
+    eq(engine.pick_client_ip(nil, tm, tnow), nil, 'xff missing')
+    eq(engine.pick_client_ip('not-an-ip', tm, tnow), nil, 'xff only invalid entries')
+
     local cfg, res, ev
     -- 拦截模式：地区命中 → 默认阻断（静默断开 444，不返回任何内容）
     reset(); cfg = mk({ region_on = true })

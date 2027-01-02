@@ -33,11 +33,11 @@ local challenge = require('challenge')
 local schedule = require('schedule')
 
 local floor = math.floor
-local s_lower, s_match, s_sub = string.lower, string.match, string.sub
+local s_lower, s_match, s_sub, s_gmatch = string.lower, string.match, string.sub, string.gmatch
 local ngx_re_match = ngx.re.match
 local ngx_re_find = ngx.re.find
 
-local VERSION = '1.8.0'
+local VERSION = '1.8.1'
 M.VERSION = VERSION
 
 -- 地区限制钩子（由 region 模块通过 set_region 替换；默认恒为允许）
@@ -160,6 +160,26 @@ local function handle_hit(cfg, site, ctx, kind, rule, matched, scope, param)
     return true
 end
 
+-- 从 X-Forwarded-For 里取客户端 IP：从右往左跳过可信代理，取第一个不可信的地址（与 nginx real_ip_recursive 一致）。
+-- 代理通常是追加式转发：客户端自带的值在左边，代理追加的真实地址在右边，所以最左边的值可以被客户端伪造
+-- （伪造白名单 IP 即可绕过全部防护），不能直接采信。无效条目跳过；全是可信代理时取最左边的有效地址。
+function M.pick_client_ip(xff, trusted_m, now)
+    if type(xff) ~= 'string' or xff == '' then return nil end
+    local addrs = {}
+    for item in s_gmatch(xff, '[^,]+') do
+        local a = s_match(item, '^%s*(.-)%s*$')
+        if a and a ~= '' and ip.parse_entry(a) then addrs[#addrs + 1] = util.normalize_ip(a) end
+    end
+    if #addrs == 0 then return nil end
+    for i = #addrs, 1, -1 do
+        local a = addrs[i]
+        local num = ip.ipv4_to_num(a)
+        local bin = (not num) and ip.ip_to_bin(a) or nil
+        if not (trusted_m and trusted_m.count > 0 and ip.match(trusted_m, num, bin, now)) then return a end
+    end
+    return addrs[1]
+end
+
 -- ---------------------------------------------------------------------
 -- 主流程：返回 EXIT 哨兵（需要终止请求）或 nil（放行）
 -- ---------------------------------------------------------------------
@@ -194,24 +214,21 @@ local function run(cfg)
         uri_raw = uri_raw, exit_res = nil, force = false,
     }
 
-    -- 客户端 IP（仅当来源为可信代理时采信 X-Forwarded-For）
+    -- 客户端 IP（仅当来源为可信代理时采信 X-Forwarded-For；从右往左跳过可信代理，见 pick_client_ip）
     local ip_addr = util.normalize_ip(ngx_var.remote_addr) or '0.0.0.0'
     local ip_num = ip.ipv4_to_num(ip_addr)
     local ip_bin = nil
     if not ip_num then ip_bin = ip.ip_to_bin(ip_addr) end
-    if cfg.trusted_m.count > 0 and ip.match(cfg.trusted_m, ip_num, ip_bin, ngx.now()) then
-        local xff = ngx_var.http_x_forwarded_for
-        if type(xff) == 'string' and xff ~= '' then
-            local first = s_match(xff, '^%s*([^,%s]+)')
-                if first and ip.parse_entry(first) then
-                    ip_addr = util.normalize_ip(first)
-                ip_num = ip.ipv4_to_num(ip_addr)
-                ip_bin = (not ip_num) and ip.ip_to_bin(ip_addr) or nil
-            end
+    local now = ngx.now()
+    if cfg.trusted_m.count > 0 and ip.match(cfg.trusted_m, ip_num, ip_bin, now) then
+        local client = M.pick_client_ip(ngx_var.http_x_forwarded_for, cfg.trusted_m, now)
+        if client then
+            ip_addr = client
+            ip_num = ip.ipv4_to_num(ip_addr)
+            ip_bin = (not ip_num) and ip.ip_to_bin(ip_addr) or nil
         end
     end
     ctx.ip = ip_addr
-    local now = ngx.now()
     ctx.now = now
 
     -- IP 白名单：完全放行（携带测试密钥头的请求除外，供 gmwafd 模拟攻击）
